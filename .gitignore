@@ -1,0 +1,18 @@
+# build
+app/target/
+app/target-dist*/
+recorder/bin/
+recorder/obj/
+bin/
+obj/
+target/
+dist/
+.nuget/
+# models (large, copied locally). Anchored: an unanchored "models/" also hid recorder/src/Models/ on Windows.
+/models/
+# recordings / transcripts
+*.wav
+transcript.jsonl
+transcript.md
+metadata.json
+meetings/

@@ -1,0 +1,35 @@
+# cargo-about configuration for meeting-notes.
+# See packaging/generate-notices.ps1 for how THIRD-PARTY-NOTICES.txt is built.
+
+# The distributed app is Windows-only; limit the scan to crates that ship there.
+targets = ["x86_64-pc-windows-msvc"]
+
+# Permissive licenses that are allowed in distributed binaries.
+# MPL-2.0 / EPL-2.0 are intentionally NOT listed: they are weak copyleft and
+# any crate using them must be reviewed and reported before being added here.
+accepted = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unicode-DFS-2015",
+    "Unicode-DFS-2016",
+    "Unlicense",
+    "Zlib",
+    # Non-standard but permissive licenses reviewed for this project:
+    # epaint_default_fonts embeds the GUI's default fonts in the exe, so the
+    # font licenses must ship in the notices (both allow bundling with software).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    # webpki-root-certs ships Mozilla's root certificate data under the
+    # permissive Community Data License Agreement.
+    "CDLA-Permissive-2.0",
+]
