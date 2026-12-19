@@ -191,29 +191,31 @@ fn load_font(names: &[&str]) -> Option<Vec<u8>> {
     names.iter().find_map(|f| std::fs::read(Path::new(&win).join("Fonts").join(f)).ok())
 }
 
+fn add_system_font(defs: &mut egui::FontDefinitions, name: &str, files: &[&str]) -> bool {
+    let Some(bytes) = load_font(files) else { return false };
+    defs.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+    true
+}
+
+fn installed_font_names(defs: &egui::FontDefinitions, names: &[&str]) -> Vec<String> {
+    names.iter().filter(|n| defs.font_data.contains_key(**n)).map(|n| (*n).to_string()).collect()
+}
+
 fn install_fonts(ctx: &egui::Context) {
-    let mut defs = egui::FontDefinitions::default();
-    let regular = load_font(&["YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc", "yumin.ttf"]);
-    let heavy = load_font(&["YuGothB.ttc", "meiryob.ttc"]);
-    match regular {
-        Some(bytes) => {
-            defs.font_data.insert("jp".to_string(), Arc::new(egui::FontData::from_owned(bytes)));
-            defs.families.entry(FontFamily::Proportional).or_default().insert(0, "jp".to_string());
-            defs.families.entry(FontFamily::Monospace).or_default().push("jp".to_string());
-        }
-        None => eprintln!("日本語フォントが見つかりませんでした（文字が四角になります）"),
+    let mut defs = egui::FontDefinitions::empty();
+    let jp = add_system_font(&mut defs, "jp", &["YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc", "yumin.ttf"]);
+    add_system_font(&mut defs, "jpb", &["YuGothB.ttc", "meiryob.ttc"]);
+    add_system_font(&mut defs, "mono", &["consola.ttf", "cour.ttf"]);
+    add_system_font(&mut defs, "mono-jp", &["msgothic.ttc"]);
+    add_system_font(&mut defs, "emoji", &["seguiemj.ttf"]);
+    add_system_font(&mut defs, "symbols", &["seguisym.ttf"]);
+    if !jp {
+        eprintln!("日本語フォントが見つかりませんでした（文字が四角になります）");
     }
+    defs.families.insert(FontFamily::Proportional, installed_font_names(&defs, &["jp", "emoji", "symbols", "mono", "mono-jp"]));
+    defs.families.insert(FontFamily::Monospace, installed_font_names(&defs, &["mono", "mono-jp", "jp", "emoji", "symbols"]));
     // bold: a real bold face under another name; without one, the regular face (emphasis by colour / size)
-    let mut bold_fams: Vec<String> = Vec::new();
-    if let Some(b) = heavy {
-        defs.font_data.insert("jpb".to_string(), Arc::new(egui::FontData::from_owned(b)));
-        bold_fams.push("jpb".to_string());
-    }
-    if defs.font_data.contains_key("jp") {
-        bold_fams.push("jp".to_string());
-    }
-    bold_fams.extend(defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
-    defs.families.insert(FontFamily::Name("bold".into()), bold_fams);
+    defs.families.insert(FontFamily::Name("bold".into()), installed_font_names(&defs, &["jpb", "jp", "emoji", "symbols", "mono", "mono-jp"]));
     ctx.set_fonts(defs);
 }
 
