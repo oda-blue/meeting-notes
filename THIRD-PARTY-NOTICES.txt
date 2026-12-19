@@ -5284,7 +5284,7 @@ SOFTWARE.
 MIT License (MIT)
 ================================================================================
 Used by:
-- meeting-notes 0.1.1
+- meeting-notes 0.1.2
 
 MIT License
 
