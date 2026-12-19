@@ -133,7 +133,6 @@ CUDA パックが無くても、Vulkan が使える PC では GPU を使えま�
 ## 動作要件
 
 - Windows 10 / 11（64bit）。動作を確かめたのは Windows 11 です
-- AVX2 に対応した CPU
 - 話者分けには Vulkan ランタイム
 - モデル用に約 3.3GB の空き容量
 
