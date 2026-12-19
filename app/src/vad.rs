@@ -65,6 +65,7 @@ pub struct Cutter {
 
 impl Cutter {
     pub fn new(vad_model: &str, cfg: VadConfig) -> Result<Self> {
+        crate::asr::load_ggml_backends();
         let mut p = WhisperVadContextParams::new();
         p.set_use_gpu(false);
         p.set_n_threads(1);

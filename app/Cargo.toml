@@ -18,17 +18,19 @@ serde_json = "1.0.154"
 # NASM-built crypto (rustls's ring/aws-lc-rs need NASM, which is not installed here).
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls", "json", "win-system-proxy"] }
 whisper-rs = { version = "0.16.0", default-features = false }
+whisper-rs-sys = { version = "0.15.0", default-features = false }
 
 [features]
 default = []
-cuda = ["whisper-rs/cuda"]
-vulkan = ["whisper-rs/vulkan"]
+backend-dl = ["whisper-rs-sys/backend-dl"]
+cuda = ["whisper-rs-sys/cuda"]
+vulkan = ["whisper-rs-sys/vulkan"]
 
 # bindgen needs libclang (not installed here). The crate's bundled bindings.rs was
 # generated on Linux; its glibc struct-size assertions fail on Windows, so a copy
 # with those assertion blocks removed is vendored (build with
-# WHISPER_DONT_GENERATE_BINDINGS=1). The copy also carries small Windows Vulkan
-# build fixes. See README.
+# WHISPER_DONT_GENERATE_BINDINGS=1). The copy also carries Windows build fixes
+# and dynamic-backend support. See docs/DEVELOPMENT.md.
 [patch.crates-io]
 whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
 

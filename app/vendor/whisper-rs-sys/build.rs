@@ -48,7 +48,7 @@ fn main() {
             println!("cargo:rustc-link-lib=openblas");
         }
     }
-    #[cfg(feature = "cuda")]
+    #[cfg(all(feature = "cuda", not(feature = "backend-dl")))]
     {
         println!("cargo:rustc-link-lib=cublas");
         println!("cargo:rustc-link-lib=cudart");
@@ -183,13 +183,24 @@ fn main() {
 
     config
         .profile("Release")
-        .define("BUILD_SHARED_LIBS", "OFF")
         .define("WHISPER_ALL_WARNINGS", "OFF")
         .define("WHISPER_ALL_WARNINGS_3RD_PARTY", "OFF")
         .define("WHISPER_BUILD_TESTS", "OFF")
         .define("WHISPER_BUILD_EXAMPLES", "OFF")
         .very_verbose(true)
         .pic(true);
+
+    let backend_dl = cfg!(feature = "backend-dl");
+    if backend_dl {
+        config.define("BUILD_SHARED_LIBS", "ON");
+        config.define("GGML_BACKEND_DL", "ON");
+        config.define("GGML_NATIVE", "OFF");
+        if target.contains("x86_64") {
+            config.define("GGML_CPU_ALL_VARIANTS", "ON");
+        }
+    } else {
+        config.define("BUILD_SHARED_LIBS", "OFF");
+    }
 
     // ggml's asserts and logs embed __FILE__, which would put this machine's build
     // folder into the exe. Map OUT_DIR away (cl.exe ignores /pathmap without
@@ -272,7 +283,9 @@ fn main() {
         config.define("GGML_VULKAN", "ON");
         if cfg!(windows) {
             println!("cargo:rerun-if-env-changed=VULKAN_SDK");
-            println!("cargo:rustc-link-lib=vulkan-1");
+            if !backend_dl {
+                println!("cargo:rustc-link-lib=vulkan-1");
+            }
             let vulkan_path = match env::var("VULKAN_SDK") {
                 Ok(path) => PathBuf::from(path),
                 Err(_) => panic!(
@@ -280,7 +293,9 @@ fn main() {
                 ),
             };
             let vulkan_lib_path = vulkan_path.join("Lib");
-            println!("cargo:rustc-link-search={}", vulkan_lib_path.display());
+            if !backend_dl {
+                println!("cargo:rustc-link-search={}", vulkan_lib_path.display());
+            }
         } else if cfg!(target_os = "macos") {
             println!("cargo:rerun-if-env-changed=VULKAN_SDK");
             println!("cargo:rustc-link-lib=vulkan");
@@ -356,7 +371,16 @@ fn main() {
     add_link_search_path(&out.join("build")).unwrap();
 
     println!("cargo:rustc-link-search=native={}", destination.display());
-    if cfg!(feature = "intel-sycl") {
+    if backend_dl {
+        println!("cargo:rustc-link-lib=dylib=whisper");
+        println!("cargo:rustc-link-lib=dylib=ggml");
+        println!("cargo:rustc-link-lib=dylib=ggml-base");
+        if target.contains("x86_64") {
+            println!("cargo:rustc-link-lib=dylib=ggml-cpu-x64");
+        } else {
+            println!("cargo:rustc-link-lib=dylib=ggml-cpu");
+        }
+    } else if cfg!(feature = "intel-sycl") {
         println!("cargo:rustc-link-lib=whisper");
         println!("cargo:rustc-link-lib=ggml");
         println!("cargo:rustc-link-lib=ggml-base");
@@ -370,7 +394,7 @@ fn main() {
     if cfg!(target_os = "macos") || cfg!(feature = "openblas") {
         println!("cargo:rustc-link-lib=static=ggml-blas");
     }
-    if cfg!(feature = "vulkan") {
+    if cfg!(feature = "vulkan") && !backend_dl {
         if cfg!(feature = "intel-sycl") {
             println!("cargo:rustc-link-lib=ggml-vulkan");
         } else {
@@ -386,7 +410,7 @@ fn main() {
         println!("cargo:rustc-link-lib=static=ggml-metal");
     }
 
-    if cfg!(feature = "cuda") {
+    if cfg!(feature = "cuda") && !backend_dl {
         println!("cargo:rustc-link-lib=static=ggml-cuda");
     }
 

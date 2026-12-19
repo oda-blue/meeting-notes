@@ -1,27 +1,184 @@
+﻿# 配布用の本体 zip と CUDA パック zip を作る。
+#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Part core
+#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Part cuda-pack
+# 本体は CPU と Vulkan のエンジンを入れる。CUDA のエンジンと NVIDIA の DLL は別 zip に入れる。
+# PowerShell 5.1 でも読めるよう、このファイルは BOM 付き UTF-8 で保存する。
 param(
-    [ValidateSet('cuda', 'vulkan', 'cpu')]
-    [string]$Backend = 'vulkan',
-    [string]$OutDir = ''
+    [ValidateSet('all', 'core', 'cuda-pack')]
+    [string]$Part = 'all'
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $Root = Split-Path -Parent $PSScriptRoot
-if ($OutDir -eq '') {
-    $OutDir = Join-Path $Root "dist\meeting-notes-windows-x64-$Backend"
+$AppDir = Join-Path $Root 'app'
+$TargetDir = Join-Path $AppDir 'target-dist-unified'
+$DistRoot = Join-Path $Root 'dist'
+$CoreStageName = 'meeting-notes-windows-x64'
+$CudaStageName = 'meeting-notes-cuda-pack-windows-x64'
+
+function Reset-Directory {
+    param([string]$Path)
+    if (Test-Path $Path) { Remove-Item $Path -Recurse -Force }
+    New-Item -ItemType Directory -Path $Path -Force | Out-Null
 }
-$OutDir = [System.IO.Path]::GetFullPath($OutDir)
 
-# Cargo.toml is the one place the version is written; the exe takes it from there too.
-$CargoToml = [System.IO.File]::ReadAllText((Join-Path $Root 'app\Cargo.toml'))
-if ($CargoToml -notmatch '(?ms)^\[package\][^\[]*?^version\s*=\s*"([^"]+)"') { throw 'version was not found in app\Cargo.toml' }
-$Version = $Matches[1]
-$ZipPath = Join-Path (Split-Path -Parent $OutDir) "meeting-notes-v$Version-windows-x64-$Backend.zip"
+function Copy-RequiredFile {
+    param([string]$Source, [string]$Destination)
+    if (-not (Test-Path $Source -PathType Leaf)) { throw "missing required file: $Source" }
+    Copy-Item $Source $Destination
+}
 
-if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
-if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+function Get-CargoVersion {
+    $toml = Get-Content (Join-Path $AppDir 'Cargo.toml') -Raw
+    if ($toml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'app/Cargo.toml から版を読めませんでした。' }
+    return $Matches[1]
+}
+
+function Get-GitValue {
+    param([string[]]$Arguments)
+    $out = & git -C $Root @Arguments 2>$null
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return (@($out) -join "`n").Trim()
+}
+
+function Write-BuildInfo {
+    param([string]$Path, [string]$PackageKind, [string]$CudaVersion = '', [string]$CudaDllNames = '')
+    $version = Get-CargoVersion
+    $commit = Get-GitValue @('rev-parse', '--short', 'HEAD')
+    $dirty = Get-GitValue @('status', '--porcelain')
+    if ($commit -and $dirty) { $commit = "$commit-dirty" }
+    $builtAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $lines = @(
+        "version=$version",
+        "backend=$PackageKind",
+        "commit=$commit",
+        "built_at=$builtAt"
+    )
+    if ($PackageKind -eq 'cuda-pack') {
+        $lines += "cuda_toolkit=$CudaVersion"
+        $lines += "cuda_dlls=$CudaDllNames"
+    }
+    [System.IO.File]::WriteAllLines($Path, $lines, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Find-CudaHome {
+    if ($env:CUDA_PATH -and (Test-Path (Join-Path $env:CUDA_PATH 'bin\nvcc.exe'))) {
+        return (Get-Item $env:CUDA_PATH).FullName
+    }
+    $candidates = @(Get-ChildItem 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA' -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+    foreach ($candidate in $candidates) {
+        if (Test-Path (Join-Path $candidate.FullName 'bin\nvcc.exe')) { return $candidate.FullName }
+    }
+    throw 'CUDA Toolkit が見つかりません。CUDA パックを作るには CUDA Toolkit が必要です。'
+}
+
+function Get-DotNetRuntimeNotice {
+    param([string]$RecorderDir)
+    $assetsPath = Join-Path $RecorderDir 'obj\project.assets.json'
+    if (-not (Test-Path $assetsPath)) { return $null }
+
+    $runtimePackVersion = ''
+    $assetsText = [System.IO.File]::ReadAllText($assetsPath)
+    $runtimePackMatch = [regex]::Match($assetsText, '(?is)"name"\s*:\s*"Microsoft\.NETCore\.App\.Runtime\.win-x64"\s*,\s*"version"\s*:\s*"\[\s*([^,\]]+)')
+    if ($runtimePackMatch.Success) { $runtimePackVersion = $runtimePackMatch.Groups[1].Value.Trim() }
+    if ($runtimePackVersion -eq '') { return $null }
+
+    $searchRoots = @()
+    if ($env:NUGET_PACKAGES) { $searchRoots += $env:NUGET_PACKAGES }
+    $searchRoots += (Join-Path $Root '.nuget')
+    if ($env:USERPROFILE) { $searchRoots += (Join-Path $env:USERPROFILE '.nuget\packages') }
+    foreach ($base in $searchRoots) {
+        $candidate = Join-Path $base "microsoft.netcore.app.runtime.win-x64\$runtimePackVersion\THIRD-PARTY-NOTICES.TXT"
+        if (Test-Path $candidate -PathType Leaf) { return $candidate }
+    }
+    return $null
+}
+
+function Copy-CoreLicenses {
+    param([string]$OutDir, [string]$RecorderDir)
+    $licenseDir = Join-Path $OutDir 'licenses'
+    New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
+
+    Copy-RequiredFile (Join-Path $Root 'recorder\LICENSE') (Join-Path $licenseDir 'mn-recorder-LICENSE.txt')
+
+    $dotnetNoticeSource = Get-DotNetRuntimeNotice -RecorderDir $RecorderDir
+    if ($dotnetNoticeSource) {
+        Copy-Item $dotnetNoticeSource (Join-Path $licenseDir 'dotnet-THIRD-PARTY-NOTICES.txt')
+    } else {
+        Write-Host 'WARNING: .NET runtime THIRD-PARTY-NOTICES.TXT not found; continuing without it.' -ForegroundColor Yellow
+    }
+
+    foreach ($required in @('LICENSE', 'THIRD-PARTY-NOTICES.txt')) {
+        if (-not (Test-Path (Join-Path $Root $required) -PathType Leaf)) {
+            throw "missing $required in the repository root. THIRD-PARTY-NOTICES.txt is generated by packaging/generate-notices.ps1"
+        }
+    }
+    $noticesItem = Get-Item (Join-Path $Root 'THIRD-PARTY-NOTICES.txt')
+    $lockItem = Get-Item (Join-Path $AppDir 'Cargo.lock')
+    if ($lockItem.LastWriteTime -gt $noticesItem.LastWriteTime) {
+        Write-Host 'WARNING: app/Cargo.lock is newer than THIRD-PARTY-NOTICES.txt. Run packaging/generate-notices.ps1 to regenerate it.' -ForegroundColor Yellow
+    }
+    Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $OutDir 'LICENSE.txt')
+    Copy-Item $noticesItem.FullName (Join-Path $OutDir 'THIRD-PARTY-NOTICES.txt')
+
+    Copy-Item (Join-Path $PSScriptRoot 'licenses\*') $licenseDir
+}
+
+function Copy-CudaLicenses {
+    param([string]$OutDir, [string]$CudaHome)
+    $licenseDir = Join-Path $OutDir 'licenses'
+    New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
+    Copy-RequiredFile (Join-Path $CudaHome 'EULA.txt') (Join-Path $licenseDir 'NVIDIA-CUDA-EULA.txt')
+    [System.IO.File]::WriteAllText(
+        (Join-Path $licenseDir 'NVIDIA-CUDA-NOTICE.txt'),
+        "This package includes redistributable NVIDIA CUDA Toolkit components.`r`nThe CUDA components are proprietary NVIDIA software and are not covered by the meeting-notes license.`r`nSee NVIDIA-CUDA-EULA.txt.`r`n",
+        [System.Text.UTF8Encoding]::new($false)
+    )
+}
+
+function Find-BackendDllDir {
+    $sysRoot = Join-Path $TargetDir 'release\build\whisper-rs-sys'
+    if (-not (Test-Path $sysRoot)) { throw "whisper-rs-sys のビルド出力がありません: $sysRoot" }
+    $candidates = @()
+    foreach ($sysDir in Get-ChildItem $sysRoot -Directory -ErrorAction SilentlyContinue) {
+        foreach ($relative in @('out\build\bin\Release', 'out\build\bin')) {
+            $path = Join-Path $sysDir.FullName $relative
+            if (Test-Path (Join-Path $path 'whisper.dll') -PathType Leaf) {
+                $time = (Get-Item (Join-Path $path 'whisper.dll')).LastWriteTime
+                $candidates += [pscustomobject]@{ Path = $path; Time = $time }
+            }
+        }
+    }
+    if ($candidates.Count -eq 0) { throw 'whisper.dll を含む backend DLL の出力フォルダが見つかりません。' }
+    return ($candidates | Sort-Object Time -Descending | Select-Object -First 1).Path
+}
+
+function Copy-BackendDlls {
+    param([string]$DllDir, [string]$OutDir, [string[]]$Names)
+    foreach ($name in $Names) {
+        Copy-RequiredFile (Join-Path $DllDir $name) (Join-Path $OutDir $name)
+    }
+}
+
+function New-ZipFromDirectory {
+    param([string]$SourceDir, [string]$ZipPath)
+    if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $baseLen = $SourceDir.TrimEnd('\', '/').Length + 1
+        foreach ($file in Get-ChildItem $SourceDir -Recurse -File) {
+            $entryName = $file.FullName.Substring($baseLen).Replace('\', '/')
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $entryName) | Out-Null
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
 
 function Import-VisualStudioBuildEnvironment {
     $installPath = ''
@@ -50,21 +207,6 @@ function Import-VisualStudioBuildEnvironment {
     Enter-VsDevShell -VsInstallPath $installPath -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
 }
 
-function Resolve-CudaToolkit {
-    $cudaHome = $env:CUDA_PATH
-    if (-not $cudaHome) {
-        $cudaRoot = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA'
-        $candidate = Get-ChildItem $cudaRoot -Directory -ErrorAction SilentlyContinue |
-            Sort-Object { [version]($_.Name -replace '^v', '') } -Descending |
-            Select-Object -First 1
-        if ($candidate) { $cudaHome = $candidate.FullName }
-    }
-    if (-not $cudaHome -or -not (Test-Path (Join-Path $cudaHome 'bin\nvcc.exe'))) {
-        throw 'CUDA Toolkit was not found. Install CUDA Toolkit 12.x or set CUDA_PATH'
-    }
-    return [System.IO.Path]::GetFullPath($cudaHome)
-}
-
 function Resolve-VulkanSdk {
     $candidates = @()
     if ($env:VULKAN_SDK) { $candidates += $env:VULKAN_SDK }
@@ -81,48 +223,6 @@ function Resolve-VulkanSdk {
         }
     }
     throw 'Vulkan SDK was not found. Install Vulkan SDK or set VULKAN_SDK'
-}
-
-function Copy-OneVersionedCudaDll {
-    param(
-        [string]$CudaHome,
-        [string]$Pattern,
-        [string]$Destination
-    )
-    $matches = @(Get-ChildItem (Join-Path $CudaHome 'bin') -Filter $Pattern -File -ErrorAction SilentlyContinue)
-    if ($matches.Count -ne 1) {
-        throw "expected exactly one $Pattern in the CUDA bin folder, found $($matches.Count)"
-    }
-    Copy-Item $matches[0].FullName (Join-Path $Destination $matches[0].Name)
-    return $matches[0].Name
-}
-
-$env:NUGET_PACKAGES = Join-Path $Root '.nuget'
-$env:WHISPER_DONT_GENERATE_BINDINGS = '1'
-$env:GGML_NATIVE = 'OFF'
-foreach ($name in 'GGML_SSE42', 'GGML_AVX', 'GGML_AVX_VNNI', 'GGML_BMI2', 'GGML_AVX512', 'GGML_AVX512_VBMI', 'GGML_AVX512_VNNI', 'GGML_AVX512_BF16') {
-    [Environment]::SetEnvironmentVariable($name, 'OFF', 'Process')
-}
-$env:GGML_AVX2 = 'ON'
-Remove-Item Env:CMAKE_GENERATOR, Env:CMAKE_GENERATOR_PLATFORM, Env:CFLAGS, Env:CXXFLAGS -ErrorAction SilentlyContinue
-Remove-Item Env:CMAKE_C_FLAGS_RELEASE, Env:CMAKE_CXX_FLAGS_RELEASE, Env:CMAKE_ASM_FLAGS_RELEASE -ErrorAction SilentlyContinue
-Remove-Item Env:CMAKE_C_FLAGS_RELWITHDEBINFO, Env:CMAKE_CXX_FLAGS_RELWITHDEBINFO, Env:CMAKE_ASM_FLAGS_RELWITHDEBINFO -ErrorAction SilentlyContinue
-$CudaHome = ''
-$CudaVersion = ''
-if ($Backend -eq 'cuda' -or $Backend -eq 'vulkan') {
-    Import-VisualStudioBuildEnvironment
-}
-if ($Backend -eq 'cuda') {
-    $CudaHome = Resolve-CudaToolkit
-    $env:CUDA_PATH = $CudaHome
-    $env:PATH = "$(Join-Path $CudaHome 'bin');$env:PATH"
-    $nvccText = (& (Join-Path $CudaHome 'bin\nvcc.exe') --version | Out-String)
-    if ($nvccText -match 'release\s+([0-9.]+)') { $CudaVersion = $Matches[1] }
-}
-if ($Backend -eq 'vulkan') {
-    $env:VULKAN_SDK = Resolve-VulkanSdk
-    $env:CMAKE_GENERATOR = 'Ninja'
-    if (-not (Get-Command ninja.exe -ErrorAction SilentlyContinue)) { throw 'ninja.exe was not found in the Visual Studio build environment' }
 }
 
 function Test-ExeUsable {
@@ -188,131 +288,113 @@ $RealPathOf = {
     return $current
 }
 
-$RecorderOut = Join-Path $OutDir 'recorder\bin'
-& dotnet publish (Join-Path $Root 'recorder\mn-recorder.csproj') `
-    -c Release `
-    -r win-x64 `
-    --self-contained true `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=true `
-    -o $RecorderOut `
-    --nologo
-if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
-Remove-Item (Join-Path $RecorderOut 'mn-recorder.pdb') -Force -ErrorAction SilentlyContinue
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw 'dotnet が見つかりません。' }
 
-$TargetDir = Join-Path $Root "app\target-dist-$Backend"
-$CargoArgs = @('build', '--release', '--target-dir', $TargetDir, '--no-default-features')
-if ($Backend -eq 'cuda') {
-    $CargoArgs += @('--features', 'cuda')
-} elseif ($Backend -eq 'vulkan') {
-    $CargoArgs += @('--features', 'vulkan')
-}
+New-Item -ItemType Directory -Path $DistRoot -Force | Out-Null
+$PackageCuda = $Part -ne 'core'
+# 本体 exe は CUDA パックを後から足せる形にするため、core だけを包む時も同じ feature で作る。
+$env:NUGET_PACKAGES = Join-Path $Root '.nuget'
+Import-VisualStudioBuildEnvironment
+$CudaHome = Find-CudaHome
+$env:CUDA_PATH = $CudaHome
+$env:PATH = "$(Join-Path $CudaHome 'bin');$env:PATH"
+$CudaVersion = ''
+$nvccText = (& (Join-Path $CudaHome 'bin\nvcc.exe') --version | Out-String)
+if ($nvccText -match 'release\s+([0-9.]+)') { $CudaVersion = $Matches[1] }
+$env:VULKAN_SDK = Resolve-VulkanSdk
+$Version = Get-CargoVersion
 
+# 1. Rust 本体。backend を DLL として作り、起動時に選ぶ。
+$env:WHISPER_DONT_GENERATE_BINDINGS = '1'
+if (-not $env:CMAKE_BUILD_PARALLEL_LEVEL) { $env:CMAKE_BUILD_PARALLEL_LEVEL = '8' }
+Remove-Item Env:CMAKE_GENERATOR, Env:CMAKE_GENERATOR_PLATFORM, Env:CFLAGS, Env:CXXFLAGS -ErrorAction SilentlyContinue
+Remove-Item Env:CMAKE_C_FLAGS_RELEASE, Env:CMAKE_CXX_FLAGS_RELEASE, Env:CMAKE_ASM_FLAGS_RELEASE -ErrorAction SilentlyContinue
+Remove-Item Env:CMAKE_C_FLAGS_RELWITHDEBINFO, Env:CMAKE_CXX_FLAGS_RELWITHDEBINFO, Env:CMAKE_ASM_FLAGS_RELWITHDEBINFO -ErrorAction SilentlyContinue
 $CargoExe = Resolve-CargoExe
 $RustBin = Split-Path -Parent $CargoExe
 $env:PATH = "$RustBin;$env:PATH"
 # The encoded form is separated by 0x1f, so paths with spaces survive. Cargo uses it over RUSTFLAGS.
 $RustFlags = @('-C', 'target-feature=+crt-static') + @(Get-PathRemapFlags (Join-Path $RustBin 'rustc.exe'))
 $env:CARGO_ENCODED_RUSTFLAGS = $RustFlags -join [char]0x1f
-Push-Location (Join-Path $Root 'app')
+$CargoFeatures = 'cuda,vulkan,backend-dl'
+Push-Location $AppDir
 try {
-    & $CargoExe @CargoArgs
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed for backend $Backend" }
+    & $CargoExe build --release --no-default-features --features $CargoFeatures --target-dir $TargetDir
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 } finally {
     Pop-Location
 }
-
 $AppExe = Join-Path $TargetDir 'release\meeting-notes.exe'
-if (-not (Test-Path $AppExe)) { throw "missing build output: $AppExe" }
+if (-not (Test-Path $AppExe -PathType Leaf)) { throw "missing built exe: $AppExe" }
 $ExeVersion = (Get-Item $AppExe).VersionInfo.ProductVersion
 if ($ExeVersion -ne $Version) { throw "exe version '$ExeVersion' does not match Cargo.toml version '$Version'" }
-Copy-Item $AppExe (Join-Path $OutDir 'meeting-notes.exe')
-Copy-Item (Join-Path $Root 'app\prompts') (Join-Path $OutDir 'prompts') -Recurse
-Copy-Item (Join-Path $PSScriptRoot 'download-models.ps1') (Join-Path $OutDir 'download-models.ps1')
-Copy-Item (Join-Path $PSScriptRoot 'README.dist.txt') (Join-Path $OutDir 'README.txt')
+$DllDir = Find-BackendDllDir
 
-$LicenseDir = Join-Path $OutDir 'licenses'
-New-Item -ItemType Directory -Force -Path $LicenseDir | Out-Null
-Copy-Item (Join-Path $Root 'recorder\LICENSE') (Join-Path $LicenseDir 'mn-recorder-LICENSE.txt')
-
-$RuntimePackVersion = ''
-$AssetsJson = Join-Path $Root 'recorder\obj\project.assets.json'
-if (Test-Path $AssetsJson) {
-    $AssetsText = [System.IO.File]::ReadAllText($AssetsJson)
-    $RuntimePackMatch = [regex]::Match($AssetsText, '(?is)"name"\s*:\s*"Microsoft\.NETCore\.App\.Runtime\.win-x64"\s*,\s*"version"\s*:\s*"\[\s*([^,\]]+)')
-    if ($RuntimePackMatch.Success) { $RuntimePackVersion = $RuntimePackMatch.Groups[1].Value.Trim() }
-}
-$DotNetNoticeSource = ''
-if ($RuntimePackVersion -ne '') {
-    $candidate = Join-Path $env:NUGET_PACKAGES "microsoft.netcore.app.runtime.win-x64\$RuntimePackVersion\THIRD-PARTY-NOTICES.TXT"
-    if (Test-Path $candidate) { $DotNetNoticeSource = $candidate }
-}
-if ($DotNetNoticeSource -ne '') {
-    Copy-Item $DotNetNoticeSource (Join-Path $LicenseDir 'dotnet-THIRD-PARTY-NOTICES.txt')
-} else {
-    Write-Host "WARNING: .NET runtime third-party notices were not found for Microsoft.NETCore.App.Runtime.win-x64 $RuntimePackVersion"
-}
-
-foreach ($required in @('LICENSE', 'THIRD-PARTY-NOTICES.txt')) {
-    if (-not (Test-Path (Join-Path $Root $required))) {
-        throw "missing $required in the repository root. THIRD-PARTY-NOTICES.txt is generated by packaging/generate-notices.ps1"
+# 2. 録音 exe
+$RecorderDir = Join-Path $Root 'recorder'
+$RecorderPublishDir = Join-Path $RecorderDir 'bin\Release\net8.0-windows\win-x64\publish'
+if ($Part -in @('all', 'core')) {
+    Push-Location $RecorderDir
+    try {
+        & dotnet publish -c Release -r win-x64 --self-contained true `
+            /p:PublishSingleFile=true /p:IncludeNativeLibrariesForSelfExtract=true `
+            /p:PublishReadyToRun=false /p:DebugType=None /p:DebugSymbols=false /p:EnableCompressionInSingleFile=true
+        if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
+    } finally {
+        Pop-Location
     }
 }
-$NoticesItem = Get-Item (Join-Path $Root 'THIRD-PARTY-NOTICES.txt')
-$LockItem = Get-Item (Join-Path $Root 'app\Cargo.lock')
-if ((Test-Path $LockItem.FullName) -and $LockItem.LastWriteTime -gt $NoticesItem.LastWriteTime) {
-    Write-Host 'WARNING: app/Cargo.lock is newer than THIRD-PARTY-NOTICES.txt. Run packaging/generate-notices.ps1 to regenerate it.'
+$RecorderExe = Join-Path $RecorderPublishDir 'mn-recorder.exe'
+if ($Part -in @('all', 'core') -and -not (Test-Path $RecorderExe -PathType Leaf)) {
+    throw "missing recorder exe: $RecorderExe"
 }
-Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $OutDir 'LICENSE.txt')
-Copy-Item $NoticesItem.FullName (Join-Path $OutDir 'THIRD-PARTY-NOTICES.txt')
-$BundledLicenseDir = Join-Path $PSScriptRoot 'licenses'
-if (-not (Test-Path $BundledLicenseDir)) { throw "missing $BundledLicenseDir" }
-Copy-Item (Join-Path $BundledLicenseDir '*') $LicenseDir
 
-$CudaDllNames = @()
-if ($Backend -eq 'cuda') {
-    foreach ($pattern in 'cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll') {
-        $CudaDllNames += Copy-OneVersionedCudaDll -CudaHome $CudaHome -Pattern $pattern -Destination $OutDir
+# 3. 本体 zip。CUDA の DLL は入れない。
+if ($Part -in @('all', 'core')) {
+    $coreStage = Join-Path $DistRoot $CoreStageName
+    Reset-Directory $coreStage
+
+    Copy-RequiredFile $AppExe (Join-Path $coreStage 'meeting-notes.exe')
+    Copy-BackendDlls $DllDir $coreStage @('whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-vulkan.dll')
+    foreach ($cpuDll in Get-ChildItem $DllDir -Filter 'ggml-cpu-*.dll' -File -ErrorAction SilentlyContinue) {
+        Copy-RequiredFile $cpuDll.FullName (Join-Path $coreStage $cpuDll.Name)
     }
-    Copy-Item (Join-Path $CudaHome 'EULA.txt') (Join-Path $LicenseDir 'NVIDIA-CUDA-EULA.txt')
-    [System.IO.File]::WriteAllText(
-        (Join-Path $LicenseDir 'NVIDIA-CUDA-NOTICE.txt'),
-        "This package includes redistributable NVIDIA CUDA Toolkit components.`r`nThe CUDA components are proprietary NVIDIA software and are not covered by the meeting-notes license.`r`nSee NVIDIA-CUDA-EULA.txt.`r`n",
-        [System.Text.UTF8Encoding]::new($false)
-    )
+    Copy-Item (Join-Path $Root 'app\prompts') (Join-Path $coreStage 'prompts') -Recurse
+    Copy-RequiredFile (Join-Path $PSScriptRoot 'download-models.ps1') (Join-Path $coreStage 'download-models.ps1')
+    Copy-RequiredFile (Join-Path $PSScriptRoot 'README.dist.txt') (Join-Path $coreStage 'README.txt')
+
+    $recorderBin = Join-Path $coreStage 'recorder\bin'
+    New-Item -ItemType Directory -Path $recorderBin -Force | Out-Null
+    Copy-RequiredFile $RecorderExe (Join-Path $recorderBin 'mn-recorder.exe')
+
+    Copy-CoreLicenses -OutDir $coreStage -RecorderDir $RecorderDir
+    Write-BuildInfo -Path (Join-Path $coreStage 'BUILD-INFO.txt') -PackageKind 'windows-x64-cpu-vulkan'
+
+    $coreZip = Join-Path $DistRoot "meeting-notes-v$Version-windows-x64.zip"
+    New-ZipFromDirectory -SourceDir $coreStage -ZipPath $coreZip
+    $coreZipItem = Get-Item $coreZip
+    Write-Host ("core zip: {0} ({1:N1} MB)" -f $coreZipItem.FullName, ($coreZipItem.Length / 1MB))
 }
 
-$Commit = ''
-try {
-    $Commit = (& git -C $Root rev-parse --short HEAD 2>$null | Select-Object -First 1)
-    $Dirty = (& git -C $Root status --porcelain 2>$null)
-    if ($Commit -and $Dirty) { $Commit = "$Commit-dirty" }
-} catch {}
-$BuiltAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-$BuildInfo = "version=$Version`r`nbackend=$Backend`r`ncommit=$Commit`r`nbuilt_at=$BuiltAt`r`n"
-if ($Backend -eq 'cuda') {
-    $BuildInfo += "cuda_toolkit=$CudaVersion`r`ncuda_dlls=$($CudaDllNames -join ',')`r`n"
-}
-[System.IO.File]::WriteAllText(
-    (Join-Path $OutDir 'BUILD-INFO.txt'),
-    $BuildInfo,
-    [System.Text.UTF8Encoding]::new($false)
-)
+# 4. CUDA パック zip。利用者は中身を本体と同じフォルダに入れる。
+if ($PackageCuda) {
+    $cudaStage = Join-Path $DistRoot $CudaStageName
+    Reset-Directory $cudaStage
 
-Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
-try {
-    $baseLen = $OutDir.TrimEnd('\', '/').Length + 1
-    foreach ($file in Get-ChildItem $OutDir -Recurse -File) {
-        $entryName = $file.FullName.Substring($baseLen).Replace('\', '/')
-        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $entryName) | Out-Null
+    Copy-BackendDlls $DllDir $cudaStage @('ggml-cuda.dll')
+    $CudaDllNames = @()
+    $cudaBin = Join-Path $CudaHome 'bin'
+    foreach ($pattern in @('cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll')) {
+        $matches = @(Get-ChildItem $cudaBin -Filter $pattern -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+        if ($matches.Count -eq 0) { throw "CUDA の DLL が見つかりません: $cudaBin\$pattern" }
+        Copy-Item $matches[0].FullName (Join-Path $cudaStage $matches[0].Name)
+        $CudaDllNames += $matches[0].Name
     }
-} finally {
-    $zip.Dispose()
-}
+    Copy-CudaLicenses -OutDir $cudaStage -CudaHome $CudaHome
+    Write-BuildInfo -Path (Join-Path $cudaStage 'BUILD-INFO-cuda-pack.txt') -PackageKind 'cuda-pack' -CudaVersion $CudaVersion -CudaDllNames ($CudaDllNames -join ',')
 
-Write-Host "package folder: $OutDir"
-Write-Host "package zip: $ZipPath"
-Write-Host 'next: run download-models.ps1 in the package folder'
+    $cudaZip = Join-Path $DistRoot "meeting-notes-v$Version-windows-x64-cuda-pack.zip"
+    New-ZipFromDirectory -SourceDir $cudaStage -ZipPath $cudaZip
+    $cudaZipItem = Get-Item $cudaZip
+    Write-Host ("CUDA pack zip: {0} ({1:N1} MB)" -f $cudaZipItem.FullName, ($cudaZipItem.Length / 1MB))
+}

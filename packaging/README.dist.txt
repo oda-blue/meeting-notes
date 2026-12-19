@@ -15,6 +15,22 @@
 4. マイクと相手の音の機器を確かめ、会議が始まったら「開始」を押します。
 5. 終わったら「停止」を押します。相手側の話者分けが終わってから「議事録を作る」を押せます。
 
+文字起こしのエンジン
+
+この zip には CPU のエンジンと Vulkan のエンジンが入っています。アプリは起動時に使えるものを自動で選びます。Vulkan が使える PC では Vulkan を使い、使えない PC では CPU を使います。
+
+NVIDIA の GPU がある人は、別の CUDA パックを足すと CUDA のエンジンを使えます。CUDA パックが無くても、Vulkan が使えるなら十分に速いです。
+
+CUDA パックの入れ方
+
+1. 本体と同じ版の CUDA パック zip を開きます。
+2. zip の中身を全部、meeting-notes.exe と同じフォルダにコピーします。
+   ggml-cuda.dll などのファイルはフォルダの直下に入ります。
+   licenses フォルダの中身は、本体の licenses フォルダに入ります。
+3. meeting-notes.exe を開きます。
+
+CUDA パックを使うには NVIDIA の GPU ドライバーが必要です。CUDA Toolkit は要りません。ドライバーは最新版を推奨します。
+
 設定
 
 画面右上の「設定」で、議事録を作る AI（Claude Code / Anthropic / OpenAI互換）と、
@@ -24,7 +40,7 @@ API キーはこの画面には入れません。下の環境変数に入れて�
 
 必要なもの
 
-- Windows 10 / 11（64bit）と AVX2 対応 CPU。動作を確かめたのは Windows 11 です。
+- Windows 10 / 11（64bit）。動作を確かめたのは Windows 11 です。
 - モデル用に約 3.3GB の空き容量
 - 議事録を作る場合は、インストール済みでログイン済みの Claude Code
   （既定の作り方。Pro / Max などのサブスクリプションのログインで動き、
@@ -33,11 +49,9 @@ API キーはこの画面には入れません。下の環境変数に入れて�
   Anthropic の API なら ANTHROPIC_API_KEY、OpenAI 互換の API
   （OpenAI・Gemini・OpenRouter など）なら OPENAI_COMPAT_API_KEY です。
   文字起こしだけなら Claude も API キーも要りません。
-- CUDA 版を使う場合は NVIDIA の GPU ドライバー。
-  CUDA Toolkit は要りません。ドライバーは最新版を推奨します。
-- Vulkan 版を使う場合は Vulkan に対応した GPU ドライバー
+- Vulkan のエンジンを使う場合は Vulkan に対応した GPU ドライバー
 - 会議後の話者分けには Vulkan ランタイムが必要です。ふつうは GPU ドライバーと一緒に入ります。
-  CPU 版と CUDA 版の文字起こしには要りません。
+  CPU のエンジンと CUDA のエンジンの文字起こしには要りません。
 
 警告が出る場合
 

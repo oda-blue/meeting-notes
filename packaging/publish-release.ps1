@@ -1,4 +1,4 @@
-﻿# GitHub Releases に配布 zip 3 種を登録する。
+﻿# GitHub Releases に本体 zip と CUDA パック zip を登録する。
 #   確認だけ: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\publish-release.ps1 -Version 0.1.0 -DryRun
 #   本番    : 上から -DryRun を外す（その場で公開される）
 # このスクリプトは git push をしない。公開するコミットは先に GitHub へ送っておく。
@@ -58,14 +58,19 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git が見つ
 
 # 1. zip（名前の細かい違いに左右されないよう、種類だけで拾う）
 $Zips = @()
-foreach ($backend in 'cpu', 'vulkan', 'cuda') {
-    $found = @(Get-ChildItem -Path $DistDir -Filter "meeting-notes-*windows-x64-$backend*.zip" -File -ErrorAction SilentlyContinue)
+$ZipKinds = @(
+    @{ Kind = '本体'; Pattern = 'meeting-notes-*windows-x64.zip' },
+    @{ Kind = 'CUDA パック'; Pattern = 'meeting-notes-*windows-x64-cuda-pack.zip' }
+)
+foreach ($zipKind in $ZipKinds) {
+    $kind = $zipKind.Kind
+    $found = @(Get-ChildItem -Path $DistDir -Filter $zipKind.Pattern -File -ErrorAction SilentlyContinue)
     if ($found.Count -eq 0) {
-        Stop-OrWarn "dist に $backend の zip がありません。packaging\build-release.ps1 -Backend $backend で作ってください。"
+        Stop-OrWarn "dist に $kind の zip がありません。packaging\build-release.ps1 で作ってください。"
     } elseif ($found.Count -gt 1) {
-        Stop-OrWarn "dist に $backend の zip が複数あります。公開する 1 つだけを残してください: $($found.Name -join ', ')"
+        Stop-OrWarn "dist に $kind の zip が複数あります。公開する 1 つだけを残してください: $($found.Name -join ', ')"
     } else {
-        if ($found[0].Name -match '^meeting-notes-v(.+?)-windows-x64-' -and $Matches[1] -ne $Version) {
+        if ($found[0].Name -match '^meeting-notes-v(.+?)-windows-x64(?:-cuda-pack)?\.zip$' -and $Matches[1] -ne $Version) {
             Stop-OrWarn "zip の版が -Version $Version と違います: $($found[0].Name)"
         }
         $Zips += $found[0]
@@ -118,11 +123,12 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
 $Notes = @'
 オンライン会議の音声を PC の中だけで文字起こしし、AI で議事録を作る Windows 用のアプリです。音声は外に送りません。議事録を作る時だけ、文字起こしの文章を選んだ AI に送ります。
 
-## どの zip を選ぶか
+## zip の種類
 
-- cuda: NVIDIA の GPU がある PC 向け（GPU ドライバーが必要。CUDA Toolkit は不要）
-- vulkan: GPU がある一般的な PC 向け（Vulkan に対応した GPU ドライバーが必要）
-- cpu: 上の 2 つが使えない PC 向け
+- meeting-notes-v<版>-windows-x64.zip: 本体。CPU と Vulkan の文字起こしエンジンが入っています
+- meeting-notes-v<版>-windows-x64-cuda-pack.zip: NVIDIA の GPU がある人向けの追加パック。本体と同じフォルダに入れて使います
+
+CUDA パックが無くても、Vulkan が使える PC では GPU を使えます。CUDA パックを使うには NVIDIA の GPU ドライバーが必要です。CUDA Toolkit は要りません。
 
 ## 動作要件
 
@@ -133,6 +139,7 @@ $Notes = @'
 
 zip を展開した後、download-models.ps1 でモデルを取得してから meeting-notes.exe を開いてください。コード署名が無いため、SmartScreen の警告が出ることがあります。zip が正しいかは SHA256SUMS.txt で確かめられます。
 '@
+$Notes = $Notes.Replace('<版>', $Version)
 
 $TagArgs = @('-C', $Root, 'tag', $Tag, $Commit)
 # --repo と --target で、登録先とコミットを固定する。GitHub 側のタグは gh がこのコミットに作る。

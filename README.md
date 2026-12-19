@@ -25,13 +25,12 @@
 
 ## ダウンロード
 
-[GitHub Releases](https://github.com/oda-blue/meeting-notes/releases) から、PC に合う zip を 1 つ選んでください。
+[GitHub Releases](https://github.com/oda-blue/meeting-notes/releases) から本体の zip をダウンロードしてください。NVIDIA の GPU がある人は、別の CUDA パックを足すと CUDA のエンジンを使えます。
 
-| zip の名前の最後 | 向いている PC | 補足 |
+| zip | 向いている人 | 補足 |
 | --- | --- | --- |
-| `cuda` | NVIDIA の GPU がある PC | 一番速い版です。NVIDIA の GPU ドライバー（528.33 以降。最新版を推奨）が必要です。CUDA Toolkit は要りません。zip は約 760MB あります |
-| `vulkan` | NVIDIA 以外も含め、GPU がある一般的な PC | Vulkan に対応した GPU ドライバーが必要です |
-| `cpu` | 上の 2 つが使えない PC | 文字起こしが会議の進みに追いつかないことがあります。その場合も録音は続き、残りは停止した後に処理します |
+| 本体（`windows-x64.zip`） | すべての人 | CPU と Vulkan のエンジンが入っています。起動時に使えるものを自動で選びます。Vulkan を使うには対応した GPU ドライバーが必要です |
+| CUDA パック（`windows-x64-cuda-pack.zip`） | NVIDIA の GPU がある人 | 中身を本体と同じフォルダに入れて使います。NVIDIA の GPU ドライバー（528.33 以降。最新版を推奨）が必要です。CUDA Toolkit は要りません。NVIDIA の DLL が大きいため、zip も大きいです |
 
 ## 使い方
 
@@ -66,9 +65,8 @@
 ## 動作要件
 
 - Windows 10 / 11（64bit）。動作を確かめたのは Windows 11 です。
-- AVX2 に対応した CPU
-- 話者分けには Vulkan ランタイムが必要です。ふつうは GPU ドライバーと一緒に入ります。無い場合、`cpu` と `cuda` の版は、話者分けはできませんが文字起こしは使えます。`vulkan` の版は起動できません。
-- 空き容量は、モデルに約 3.3GB、アプリに約 0.1GB（`cuda` は約 1GB）です。録音は 1 時間で約 230MB 増えます。
+- 話者分けには Vulkan ランタイムが必要です。ふつうは GPU ドライバーと一緒に入ります。無い場合、話者分けはできませんが、CPU のエンジンで文字起こしは使えます。
+- 空き容量は、モデルに約 3.3GB 必要です。アプリ本体はこれより小さいですが、CUDA パックを足す場合は NVIDIA の DLL の分だけ大きくなります。録音は 1 時間で約 230MB 増えます。
 
 ### 起動時に警告が出る場合
 
@@ -90,4 +88,4 @@
 
 ## ライセンス
 
-[MIT License](LICENSE) です。使っている部品の一覧とライセンス文は [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) にあります。`cuda` の zip に入っている NVIDIA の DLL は MIT ではなく、NVIDIA の EULA に従います。
+[MIT License](LICENSE) です。使っている部品の一覧とライセンス文は [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) にあります。CUDA パックに入っている NVIDIA の DLL は MIT ではなく、NVIDIA の EULA に従います。

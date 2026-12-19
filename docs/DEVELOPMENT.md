@@ -121,30 +121,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging\download-models.ps
 注意（whisper-rs-sys の差し替え）: `whisper-rs-sys` の通常ビルドは libclang（bindgen）を要求する。この PC には無く、
 入れない方針なので、同梱の `bindings.rs`（Linux 用に生成されたもの）を使う。そのままでは Windows で通らないため、
 `app/vendor/whisper-rs-sys/` に写しを置き、(1) glibc 型のサイズ検査 3 か所を削除、(2) enum の型 `c_uint` を `c_int` に変更、
-(3) Windows の Vulkan ビルドで入れ子の shader ビルドが壊れる点を修正、(4) Vulkan の FFI 宣言を足し、(5) 配布ビルドでは MSVC ランタイムを静的に結び付け、(6) Visual Studio 向けの Release ビルドで最適化が外れる点を修正、
+(3) Windows の Vulkan ビルドで入れ子の shader ビルドが壊れる点を修正、(4) Vulkan の FFI 宣言を足し、(5) 配布ビルドでは MSVC ランタイムを静的に結び付け、(6) Visual Studio 向けの Release ビルドで最適化が外れる点を修正、(7) backend を DLL として起動時に読む GGML_BACKEND_DL に対応、
 した上で `[patch.crates-io]` で使っている。CPU だけを libclang がある環境でビルドするなら、vendor と patch を消して普通に `cargo build` でもよい。
 
 ## 配布用の包みを作る
 
-`packaging/build-release.ps1` が、録音 exe の自己完結単一ファイル、本体 exe、利用者向けの短い README、プロンプト、モデル取得スクリプト、アプリと部品のライセンス文（`LICENSE.txt`、`THIRD-PARTY-NOTICES.txt`、`licenses/` フォルダ）を 1 つのフォルダと zip にまとめる。CUDA 版には、実行に必要な CUDA の DLL と NVIDIA のライセンス文も入る。モデル自体は入れない。利用者は zip を展開した後で `download-models.ps1` を実行する。`THIRD-PARTY-NOTICES.txt` は `packaging/generate-notices.ps1`（cargo-about）で `app` の依存から再生成する。無いと配布スクリプトは止まり、`app/Cargo.lock` より古いと警告を出す。
+`packaging/build-release.ps1` が、録音 exe の自己完結単一ファイル、本体 exe、CPU と Vulkan の文字起こしエンジン DLL、利用者向けの短い README、プロンプト、モデル取得スクリプト、アプリと部品のライセンス文（`LICENSE.txt`、`THIRD-PARTY-NOTICES.txt`、`licenses/` フォルダ）を本体 zip にまとめる。CUDA のエンジン DLL と NVIDIA の DLL・ライセンス文は、別の CUDA パック zip にまとめる。モデル自体は入れない。利用者は本体 zip を展開した後で `download-models.ps1` を実行する。`THIRD-PARTY-NOTICES.txt` は `packaging/generate-notices.ps1`（cargo-about）で `app` の依存から再生成する。無いと配布スクリプトは止まり、`app/Cargo.lock` より古いと警告を出す。
 
 ```powershell
-# Vulkan 版。Vulkan SDK が `C:\VulkanSDK` に無い時だけ、先に VULKAN_SDK を指す
+# 本体 zip と CUDA パック zip の両方。Vulkan SDK が `C:\VulkanSDK` に無い時だけ、先に VULKAN_SDK を指す
 # $env:VULKAN_SDK = "C:\VulkanSDK\1.4.363.0"
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Backend vulkan
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1
 
-# CUDA 版 / CPU 版
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Backend cuda
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Backend cpu
+# 片方だけ作る時
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Part core
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Part cuda-pack
 ```
 
-出力は `dist/meeting-notes-windows-x64-<backend>/` と同名の zip。配布ビルドには x64 の AVX2 対応 CPU が必要。本体は MSVC ランタイムを静的に結び付けるので、Visual C++ Redistributable は要らない。CPU 版の本体は Windows に付く DLL だけを参照する。Vulkan 版を使う PC には、GPU ドライバー由来の Vulkan ランタイム（`vulkan-1.dll`）が必要。話者分けの `speech.dll` は CPU 版で使う時も Vulkan ランタイムを必要とする。CUDA 版の zip には `cudart`、`cublas`、`cublasLt` の DLL と NVIDIA のライセンス文を入れる。`nvcuda.dll` は NVIDIA ドライバーの一部なので zip に入れない。CUDA 版を使う PC には NVIDIA の GPU ドライバーが必要で、CUDA Toolkit は要らない。ドライバーは CUDA 12.x に対応する 528.33 以降を対象にし、最新版を推奨する。2026-12-16 に作った CUDA 版 zip は約759MBと大きい。主な理由は `cublasLt64_12.dll` が展開後 674.7MB あることと、複数の NVIDIA GPU 世代向けの本体が 146.0MB あることである。CUDA 版の初回ビルドは 30 分 31 秒かかった。2 回目以降は、変更がなければ数秒で済む。
+出力は `dist/meeting-notes-windows-x64/`、`dist/meeting-notes-cuda-pack-windows-x64/` と、それぞれに対応する zip。CPU のエンジンは x64 の baseline と SSE/AVX などの variant 別 DLL に分かれ、起動時に使える一番速いものを選ぶ。本体は MSVC ランタイムを静的に結び付けるので、Visual C++ Redistributable は要らない。本体 zip には CUDA の DLL を入れない。CUDA パックには `ggml-cuda.dll`、`cudart`、`cublas`、`cublasLt` の DLL と NVIDIA のライセンス文を入れる。`cublas64_12.dll` は `cublasLt64_12.dll` を参照するので、CUDA 12 では `cublasLt` を省けない。`nvcuda.dll` は NVIDIA ドライバーの一部なので zip に入れない。CUDA パックを使う PC には NVIDIA の GPU ドライバーが必要で、CUDA Toolkit は要らない。ドライバーは CUDA 12.x に対応する 528.33 以降を対象にし、最新版を推奨する。CUDA を含む初回ビルドは 30 分以上かかることがある。2 回目以降は、変更がなければ数秒で済む。
 
-自分用と配布用は分ける。自分用は `app/target/` にビルドし、exe の隣の `meeting-notes.json` に自分の保存先や Claude 作業フォルダを書いてよい（このファイルがユーザーごとの設定より先に読まれる）。配布用は `packaging/build-release.ps1` が `app/target-dist-<backend>/` にビルドし、`dist/` に本体・recorder・プロンプト・モデル取得スクリプト・必要なライセンス文を入れる。CUDA 版には CUDA の DLL も入る。自分用の設定ファイルとモデルは入らない。自分用に CUDA を使う時は、配布用スクリプトではなく `cargo build --release --no-default-features --features cuda` を `app/` で実行する。
+自分用と配布用は分ける。自分用は `app/target/` にビルドし、exe の隣の `meeting-notes.json` に自分の保存先や Claude 作業フォルダを書いてよい（このファイルがユーザーごとの設定より先に読まれる）。配布用は `packaging/build-release.ps1` が `app/target-dist-unified/` にビルドし、`dist/` に本体・recorder・プロンプト・モデル取得スクリプト・必要なライセンス文を入れる。CUDA の部品は CUDA パックに入る。自分用の設定ファイルとモデルは入らない。自分用に CUDA を使う時は、配布用スクリプトではなく `cargo build --release --no-default-features --features cuda` を `app/` で実行する。
 
 ## リリースを登録する
 
-`packaging/publish-release.ps1` が、`dist/` の zip 3 種の確認、`SHA256SUMS.txt` の作成、タグ付け、GitHub Releases への登録をまとめて行う。`-DryRun` を付けると、実行するコマンドを表示するだけで、タグもリリースも作らない。`-DryRun` を外すと、その場で公開される。
+`packaging/publish-release.ps1` が、`dist/` の本体 zip と CUDA パック zip の確認、`SHA256SUMS.txt` の作成、タグ付け、GitHub Releases への登録をまとめて行う。`-DryRun` を付けると、実行するコマンドを表示するだけで、タグもリリースも作らない。`-DryRun` を外すと、その場で公開される。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging\publish-release.ps1 -Version 0.1.0 -DryRun

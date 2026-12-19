@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.19)
 cmake_policy(SET CMP0114 NEW)
 cmake_policy(SET CMP0116 NEW)
-if (POLICY CMP0147)
-    # Parallel build custom build steps
+if (POLICY CMP0147 AND NOT CMAKE_GENERATOR MATCHES "Visual Studio")
+    # Parallel build custom build steps. Visual Studio runs ExternalProject's
+    # build and install steps concurrently when this is NEW, so keep it serial there.
     cmake_policy(SET CMP0147 NEW)
 endif()
 

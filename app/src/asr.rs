@@ -1,14 +1,45 @@
 //! whisper.cpp wrapper and the minimal hallucination filter.
 
 use anyhow::{anyhow, Result};
+use std::sync::Once;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
-// cudart is already linked by whisper-rs-sys (build.rs). Value of cudaDeviceScheduleBlockingSync.
+// Value of cudaDeviceScheduleBlockingSync.
 #[cfg(feature = "cuda")]
 const CUDA_SCHEDULE_BLOCKING_SYNC: u32 = 4;
+
+pub(crate) fn load_ggml_backends() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe {
+        // By default the CUDA runtime spins a CPU core while it waits for the GPU
+        // (cudaStreamSynchronize). Blocking sync sleeps instead; it must be set
+        // before the CUDA context is created. Best effort: errors are ignored.
+        #[cfg(feature = "cuda")]
+        set_cuda_blocking_sync();
+        whisper_rs_sys::ggml_backend_load_all();
+        eprintln!(
+            "[asr] ggml backends: {} registries, {} devices",
+            whisper_rs_sys::ggml_backend_reg_count(),
+            whisper_rs_sys::ggml_backend_dev_count()
+        );
+    });
+}
+
 #[cfg(feature = "cuda")]
-unsafe extern "C" {
-    fn cudaSetDeviceFlags(flags: u32) -> i32;
+fn set_cuda_blocking_sync() {
+    // cudart is a runtime dependency of ggml-cuda.dll in the optional CUDA pack,
+    // so load it dynamically instead of linking it into the main executable.
+    for dll in ["cudart64_13.dll", "cudart64_12.dll"] {
+        unsafe {
+            let Ok(lib) = libloading::Library::new(dll) else {
+                continue;
+            };
+            if let Ok(set_flags) = lib.get::<unsafe extern "C" fn(u32) -> i32>(b"cudaSetDeviceFlags\0") {
+                let _ = set_flags(CUDA_SCHEDULE_BLOCKING_SYNC);
+            }
+            std::mem::forget(lib);
+        }
+    }
 }
 
 /// Beam width for decoding (quality first; see transcribe()).
@@ -29,11 +60,7 @@ pub struct Transcript {
 
 impl Asr {
     pub fn load(model: &str, threads: i32) -> Result<Self> {
-        // By default the CUDA runtime spins a CPU core while it waits for the GPU
-        // (cudaStreamSynchronize). Blocking sync sleeps instead; it must be set
-        // before the CUDA context is created. Best effort: errors are ignored.
-        #[cfg(feature = "cuda")]
-        let _ = unsafe { cudaSetDeviceFlags(CUDA_SCHEDULE_BLOCKING_SYNC) };
+        load_ggml_backends();
         let mut p = WhisperContextParameters::default();
         p.use_gpu(true);
         let ctx = WhisperContext::new_with_params(model, p).map_err(|e| anyhow!("model load: {e:?}"))?;

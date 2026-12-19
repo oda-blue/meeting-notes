@@ -44,6 +44,7 @@ license = "Unlicense"
 repository = "https://codeberg.org/tazz4843/whisper-rs"
 
 [features]
+backend-dl = []
 coreml = []
 cuda = []
 force-debug = []

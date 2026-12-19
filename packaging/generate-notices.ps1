@@ -1,6 +1,6 @@
 # Regenerates THIRD-PARTY-NOTICES.txt at the repository root with cargo-about.
 # The notices cover the union of all cargo features (--all-features), so one
-# file serves the cpu / vulkan / cuda packages alike.
+# file serves the main package and the CUDA pack alike.
 #
 # Prerequisite: cargo-about 0.9.x. Either set CARGO_ABOUT to the binary's path
 # or have cargo-about.exe on PATH.
