@@ -14,9 +14,11 @@ epaint = { version = "0.37.0", default-features = false, features = ["color_font
 libloading = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1.0.154"
+sha2 = "0.11"
 # Anthropic API engine (opt-in). native-tls = Windows Schannel: no OpenSSL, and no
 # NASM-built crypto (rustls's ring/aws-lc-rs need NASM, which is not installed here).
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls", "json", "win-system-proxy"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 whisper-rs = { version = "0.16.0", default-features = false }
 whisper-rs-sys = { version = "0.15.0", default-features = false }
 

@@ -57,6 +57,8 @@ pub struct GuiOpts {
     pub scene_dir: Option<PathBuf>,
     /// Test: open the settings window at start (for screenshots).
     pub open_settings: bool,
+    /// Test: start the CUDA pack download as soon as the settings window opens.
+    pub selftest_cuda_download: bool,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -124,6 +126,15 @@ struct App {
     /// still runs). Re-done at startup and every time the settings page opens.
     claude_probe_rx: Option<Receiver<bool>>,
     claude_found: Option<bool>,
+    /// NVIDIA GPU / CUDA pack probe for the settings page (None while it runs).
+    cuda_probe_rx: Option<Receiver<crate::cuda_pack::Probe>>,
+    cuda_probe: Option<crate::cuda_pack::Probe>,
+    /// the running CUDA pack download (settings page); progress is read from inside
+    cuda_job: Option<crate::cuda_pack::DownloadJob>,
+    /// a download just finished: the engines only load at startup, so a restart is needed
+    cuda_restart_needed: bool,
+    /// why the last CUDA pack download failed (shown with a retry button)
+    cuda_error: Option<String>,
     tab: Tab,
     min_text: String,
     /// Some((since, is_final)) while a `claude` call runs
@@ -419,6 +430,11 @@ impl App {
             conf_preset: None,
             claude_probe_rx: None,
             claude_found: None,
+            cuda_probe_rx: None,
+            cuda_probe: None,
+            cuda_job: None,
+            cuda_restart_needed: false,
+            cuda_error: None,
             tab: Tab::Text,
             min_text: String::new(),
             min_busy: None,
@@ -463,8 +479,11 @@ impl App {
             app.apply_scene(&sc);
         }
         let selftest_settings = matches!(app.selftest.as_ref(), Some((m, _)) if m == "settings");
-        if app.o.open_settings || selftest_settings {
+        if app.o.open_settings || selftest_settings || app.o.selftest_cuda_download {
             app.open_settings(&cc.egui_ctx);
+            if app.o.selftest_cuda_download {
+                app.start_cuda_download();
+            }
         } else {
             app.refresh_claude_probe(&cc.egui_ctx);
         }
@@ -1003,6 +1022,33 @@ impl App {
         self.dev_dd = None;
         self.settings_open = true;
         self.refresh_claude_probe(ctx);
+        self.refresh_cuda_probe(ctx);
+    }
+
+    /// Checks on a helper thread whether this PC has an NVIDIA GPU and whether the CUDA
+    /// pack next to the exe is complete (the DLL-load probe can take a moment).
+    fn refresh_cuda_probe(&mut self, ctx: &egui::Context) {
+        let c2 = ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cuda_probe_rx = Some(rx);
+        self.cuda_probe = None;
+        thread::spawn(move || {
+            let dir = crate::cuda_pack::install_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let _ = tx.send(crate::cuda_pack::probe_now(&dir));
+            c2.request_repaint();
+        });
+    }
+
+    /// Starts the CUDA pack download + install on a helper thread. Nothing is written next
+    /// to the exe until the zip is fully downloaded and its SHA256 matches the release's list.
+    fn start_cuda_download(&mut self) {
+        if self.cuda_job.is_some() {
+            return;
+        }
+        let (zip_url, sums_url, zip_name) = crate::cuda_pack::urls();
+        let dir = crate::cuda_pack::install_dir().unwrap_or_else(|_| PathBuf::from("."));
+        self.cuda_error = None;
+        self.cuda_job = Some(crate::cuda_pack::start_download(zip_url, sums_url, zip_name, dir));
     }
 
     /// Re-checks whether the `claude` command is usable, off the UI thread
@@ -1247,8 +1293,87 @@ impl App {
                     text_label(ui, note, 12.0, WEAK, false);
                 });
         }
+        self.cuda_pack_ui(ui);
         ui.add_space(4.0);
         self.conf_draft = Some(draft);
+    }
+
+    /// The CUDA pack part of the settings page: whether this PC has an NVIDIA GPU, whether
+    /// the pack is already in, and the download with its progress. The pack only helps PCs
+    /// with an NVIDIA GPU; without one there is nothing to do here (Vulkan is already fast).
+    fn cuda_pack_ui(&mut self, ui: &mut Ui) {
+        ui.add_space(14.0);
+        ui.label(bold("CUDA パック", 13.0));
+        ui.label(RichText::new("NVIDIA の GPU で文字起こしを速くする追加の部品です").size(12.0).color(WEAK));
+        ui.add_space(2.0);
+
+        if let Some(job) = &self.cuda_job {
+            let p = job.progress.lock().map(|p| p.clone()).unwrap_or(crate::cuda_pack::Progress { phase: "準備しています".to_string(), done: 0, total: None });
+            let txt = match p.total {
+                Some(t) if t > 0 => format!("{}（{:.0} / {:.0} MB）", p.phase, p.done as f64 / 1_000_000.0, t as f64 / 1_000_000.0),
+                _ => p.phase.clone(),
+            };
+            let frac = p.total.filter(|t| *t > 0).map(|t| (p.done as f32 / t as f32).clamp(0.0, 1.0));
+            match frac {
+                Some(f) => {
+                    ui.add(egui::ProgressBar::new(f).text(txt));
+                }
+                None => {
+                    text_label(ui, &format!("{txt}…"), 12.5, WEAK, false);
+                }
+            }
+            if small_btn(ui, "中止", false, "ダウンロードをやめます。exe の隣には何も入りません") {
+                job.cancel.store(true, Ordering::SeqCst);
+            }
+            return;
+        }
+
+        if self.cuda_restart_needed {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(0xDD, 0xF3, 0xE5))
+                .stroke(Stroke::new(1.0, LINE))
+                .corner_radius(7.0)
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    text_label(ui, "CUDA パックを入れました。使うには meeting-notes をいったん閉じて、開き直してください", 12.5, Color32::from_rgb(0x0F, 0x6B, 0x3A), false);
+                });
+            return;
+        }
+
+        if let Some(e) = self.cuda_error.clone() {
+            text_label(ui, &format!("CUDA パックを入れられませんでした: {e}"), 12.5, WARN_TXT, false);
+            ui.add_space(2.0);
+        }
+
+        let Some(probe) = self.cuda_probe.clone() else {
+            text_label(ui, "NVIDIA の GPU があるか確かめています…", 12.5, WEAK, false);
+            return;
+        };
+        match probe.pack {
+            crate::cuda_pack::PackState::Installed => {
+                text_label(ui, "CUDA パックは入っています", 12.5, OK_DOT, false);
+            }
+            crate::cuda_pack::PackState::Broken(reason) => {
+                text_label(ui, &format!("CUDA パックが途中の状態です: {reason}"), 12.5, WARN_TXT, false);
+                ui.add_space(2.0);
+                if small_btn(ui, "入れ直す", false, "CUDA パックをもう一度ダウンロードして入れ直します") {
+                    self.start_cuda_download();
+                }
+            }
+            crate::cuda_pack::PackState::Missing => match probe.nvidia_gpu {
+                Some(gpu) => {
+                    text_label(ui, &format!("NVIDIA の GPU（{gpu}）があります。CUDA パック（数百MB）を入れると文字起こしが速くなります"), 12.5, WEAK, false);
+                    ui.add_space(2.0);
+                    if small_btn(ui, "CUDA パックをダウンロード", false, "GitHub から CUDA パックをダウンロードして exe の隣に入れます") {
+                        self.start_cuda_download();
+                    }
+                }
+                None => {
+                    text_label(ui, "NVIDIA の GPU が見つかりません。このままでも Vulkan で速く動きます", 12.5, WEAK, false);
+                }
+            },
+        }
     }
 
     /// One full-width engine choice card: a radio dot, a bold name and a one-line explanation
@@ -1718,6 +1843,43 @@ impl eframe::App for App {
                 self.claude_probe_rx = None;
             }
             _ => {}
+        }
+
+        // the background CUDA pack probe may have answered (settings page)
+        if let Some(rx) = &self.cuda_probe_rx {
+            match rx.try_recv() {
+                Ok(probe) => {
+                    self.cuda_probe = Some(probe);
+                    self.cuda_probe_rx = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.cuda_probe_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+
+        // a running CUDA pack download: finish / fail once, repaint while it runs
+        if let Some(job) = &self.cuda_job {
+            match job.rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.cuda_job = None;
+                    self.cuda_restart_needed = true;
+                    self.refresh_cuda_probe(&ctx);
+                }
+                Ok(Err(e)) => {
+                    self.cuda_job = None;
+                    self.cuda_error = Some(e);
+                    self.refresh_cuda_probe(&ctx);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.cuda_job = None;
+                    self.cuda_error = Some("ダウンロードの処理が途中で止まりました。もう一度試してください".to_string());
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(200));
+                }
+            }
         }
 
         // Windows sometimes keeps the dark non-client title bar paint even after the SetTheme
