@@ -481,7 +481,7 @@ impl App {
         }
         let minutes = std::fs::read_to_string(dir.join("minutes.md")).unwrap_or_default();
         self.meeting_dir = Some(dir.clone());
-        let st = |ms: i64, mic: bool, lag: f64| RecStatus { elapsed_ms: ms, mic_ok: Some(mic), sys_ok: Some(true), state: "recording".into(), read_lag_secs: lag, queued: 0, mic_dev: "マイク (Logitech G733 Gaming Headset)".into(), sys_dev: "スピーカー (Logitech G733 Gaming Headset)".into() };
+        let st = |ms: i64, mic: bool, lag: f64| RecStatus { elapsed_ms: ms, mic_ok: Some(mic), sys_ok: Some(true), state: "recording".into(), read_lag_secs: lag, queued: 0, mic_dev: "マイク (USB ヘッドセット)".into(), sys_dev: "スピーカー (USB ヘッドセット)".into() };
         let name = name.to_string();
         let (small, base) = name.split_once(':').map(|(a, b)| (a == "small", b)).unwrap_or((false, name.as_str()));
         let _ = small;
@@ -534,10 +534,10 @@ impl App {
                     peak_bytes: bytes,
                 };
                 let silent = base == "dev-silent";
-                let mic = mk("{mic1}", "マイク (Logitech G733 Gaming Headset)", true, Some(if silent { 0.0003 } else { 0.18 }), Some(if silent { 0 } else { 153600 }));
+                let mic = mk("{mic1}", "マイク (USB ヘッドセット)", true, Some(if silent { 0.0003 } else { 0.18 }), Some(if silent { 0 } else { 153600 }));
                 let outs = vec![
-                    mk("{out1}", "スピーカー (Logitech G733 Gaming Headset)", true, Some(0.04), None),
-                    mk("{out2}", "DELL S2722DGM (NVIDIA High Definition Audio)", false, Some(0.0), None),
+                    mk("{out1}", "スピーカー (USB ヘッドセット)", true, Some(0.04), None),
+                    mk("{out2}", "モニター (NVIDIA High Definition Audio)", false, Some(0.0), None),
                     mk("{out3}", "デジタル オーディオ (S/PDIF) (High Definition Audio Device)", false, Some(0.0), None),
                     mk("{out4}", "スピーカー (Realtek(R) Audio)", false, Some(0.0), None),
                 ];

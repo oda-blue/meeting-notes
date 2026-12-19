@@ -16,3 +16,14 @@ transcript.jsonl
 transcript.md
 metadata.json
 meetings/
+# settings file (may hold local paths)
+meeting-notes.json
+# minutes, logs and temporary files written into a meeting folder
+minutes.md
+minutes.*.md
+minutes.log
+diarize.log
+transcript.live.*
+*.tmp
+# the built-in prompt is source, not the minutes of a meeting
+!app/prompts/minutes.md

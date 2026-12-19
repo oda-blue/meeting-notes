@@ -197,10 +197,10 @@ recorder 単体: `mn-recorder.exe --out <フォルダ>`。標準入力に `stop`
 機器のメーター（`peakSource:"meter"`。何も再生しない）。`--levels 800` で約 2.2 秒、無しで約 1.5 秒。
 
 ```json
-{"capture":[{"id":"{0.0.1.00000000}.{…}","name":"マイク (Logitech G733 Gaming Headset)","state":"active","isDefault":true,"isDefaultCommunications":true,"muted":false,"volume":0.9412,"channels":1,"sampleRate":48000,"peak":0,"peakSource":"capture","peakBytes":153600,"peakError":null}],
- "render":[{"id":"{0.0.0.00000000}.{…}","name":"スピーカー (Logitech G733 Gaming Headset)","state":"active","isDefault":false,"isDefaultCommunications":true,"muted":false,"volume":0.8,"channels":8,"sampleRate":48000,"peak":0,"peakSource":"meter","peakBytes":null,"peakError":null}],
- "auto":{"mic":{"id":"{0.0.1.00000000}.{…}","name":"マイク (Logitech G733 Gaming Headset)","reason":"communications-default"},
-         "system":{"id":"{0.0.0.00000000}.{…}","name":"スピーカー (Logitech G733 Gaming Headset)","reason":"communications-default"}},
+{"capture":[{"id":"{0.0.1.00000000}.{…}","name":"マイク (USB ヘッドセット)","state":"active","isDefault":true,"isDefaultCommunications":true,"muted":false,"volume":0.9412,"channels":1,"sampleRate":48000,"peak":0,"peakSource":"capture","peakBytes":153600,"peakError":null}],
+ "render":[{"id":"{0.0.0.00000000}.{…}","name":"スピーカー (USB ヘッドセット)","state":"active","isDefault":false,"isDefaultCommunications":true,"muted":false,"volume":0.8,"channels":8,"sampleRate":48000,"peak":0,"peakSource":"meter","peakBytes":null,"peakError":null}],
+ "auto":{"mic":{"id":"{0.0.1.00000000}.{…}","name":"マイク (USB ヘッドセット)","reason":"communications-default"},
+         "system":{"id":"{0.0.0.00000000}.{…}","name":"スピーカー (USB ヘッドセット)","reason":"communications-default"}},
  "levelsMs":800}
 ```
 （`--levels` なしでは `peak` 系の項目は出ない。日本語は `\uXXXX` で出る。上は読みやすく省略・整形した例。）

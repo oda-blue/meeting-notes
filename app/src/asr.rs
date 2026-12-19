@@ -82,9 +82,9 @@ impl Asr {
 }
 
 /// whisper sometimes starts a short utterance with a subtitle-style speaker tag
-/// ("話し手2: なるほど", "おだしょー:そうです"); drop such a tag.
+/// ("話し手2: なるほど", "ナレーター:そうです"); drop such a tag.
 pub fn strip_speaker_tag(t: &str) -> &str {
-    for tag in ["話し手", "話者", "おだしょー"] {
+    for tag in ["話し手", "話者", "ナレーター"] {
         if let Some(rest) = t.strip_prefix(tag) {
             let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
             if let Some(r) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('：')) {
@@ -204,7 +204,7 @@ mod tag_tests {
     #[test]
     fn strips_subtitle_speaker_tags_only() {
         assert_eq!(strip_speaker_tag("話し手2: なるほど"), "なるほど");
-        assert_eq!(strip_speaker_tag("おだしょー:そうです"), "そうです");
+        assert_eq!(strip_speaker_tag("ナレーター:そうです"), "そうです");
         assert_eq!(strip_speaker_tag("話者：はい"), "はい");
         assert_eq!(strip_speaker_tag("話し手が少ないですね"), "話し手が少ないですね");
         assert_eq!(strip_speaker_tag("そうです"), "そうです");
