@@ -4,7 +4,7 @@
 # model next to the meeting-notes binary, verifying size and SHA-256.
 set -eu
 
-WHISPER_MODEL="${1:-large-v3}"
+WHISPER_MODEL="${1:-large-v3-turbo-q8_0}"
 
 BASE_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 if [ ! -f "$BASE_DIR/meeting-notes" ]; then
