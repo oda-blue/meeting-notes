@@ -29,10 +29,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # so the same package is fast on new machines and still runs on pre-AVX ones.
 # The exe finds libwhisper/libggml next to itself through the $ORIGIN rpath
 # (single quotes keep $ORIGIN literal for the linker).
-# (cargo rustc passes the flag only to the final crate, so dependencies do not
+# --disable-new-dtags makes it DT_RPATH: DT_RUNPATH would not apply to the
+# transitive libggml-base.so.0 dependency. (cargo rustc passes the flag only to
+# the final crate, so dependencies do not
 # need a rebuild; single quotes keep $ORIGIN literal for the linker)
 echo "building app (release, backend-dl)..."
-(cd "$ROOT/app" && cargo rustc --release --features backend-dl -- -C 'link-arg=-Wl,-rpath,$ORIGIN')
+(cd "$ROOT/app" && cargo rustc --release --features backend-dl -- -C 'link-arg=-Wl,-rpath,$ORIGIN,--disable-new-dtags')
 echo "building mn-recorder (release)..."
 (cd "$ROOT/recorder-rs" && cargo build --release)
 
