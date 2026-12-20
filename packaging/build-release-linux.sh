@@ -24,8 +24,15 @@ fi
 [ -f "$LIBSPEECH" ] || { echo "libspeech.so.4 not found: $LIBSPEECH" >&2; exit 1; }
 
 export PATH="$HOME/.cargo/bin:$PATH"
-echo "building app (release)..."
-(cd "$ROOT/app" && cargo build --release)
+# backend-dl: the ggml cpu backend is built once per cpu family (x64/sse42/
+# sandybridge/.../sapphirerapids) and the best one is dlopen'ed at run time,
+# so the same package is fast on new machines and still runs on pre-AVX ones.
+# The exe finds libwhisper/libggml next to itself through the $ORIGIN rpath
+# (single quotes keep $ORIGIN literal for the linker).
+# (cargo rustc passes the flag only to the final crate, so dependencies do not
+# need a rebuild; single quotes keep $ORIGIN literal for the linker)
+echo "building app (release, backend-dl)..."
+(cd "$ROOT/app" && cargo rustc --release --features backend-dl -- -C 'link-arg=-Wl,-rpath,$ORIGIN')
 echo "building mn-recorder (release)..."
 (cd "$ROOT/recorder-rs" && cargo build --release)
 
@@ -34,6 +41,22 @@ mkdir -p "$STAGE/recorder/bin" "$STAGE/models/diarize" "$STAGE/licenses"
 
 cp "$ROOT/app/target/release/meeting-notes" "$STAGE/meeting-notes"
 cp "$ROOT/recorder-rs/target/release/mn-recorder" "$STAGE/recorder/bin/mn-recorder"
+
+# ggml/whisper shared libraries and the cpu variants, flat next to the exe
+# (ggml scans the exe's folder for libggml-cpu-*.so and picks the best score)
+CPU_REF=$(find "$ROOT/app/target/release/build/whisper-rs-sys" -name 'libggml-cpu-x64.so' -path '*/out/bin/*' 2>/dev/null | head -1)
+[ -n "$CPU_REF" ] || { echo "libggml-cpu-x64.so not found; backend-dl build missing?" >&2; exit 1; }
+BIN_DIR=$(dirname "$CPU_REF")
+LIB_DIR=$(dirname "$BIN_DIR")/lib
+[ -d "$LIB_DIR" ] || LIB_DIR="$BIN_DIR"
+cp "$BIN_DIR"/libggml-cpu-*.so "$STAGE/"
+for base in whisper ggml ggml-base; do
+    real=$(ls "$LIB_DIR"/lib${base}.so.*.* 2>/dev/null | sort -V | tail -1)
+    [ -n "$real" ] || real=$(ls "$LIB_DIR"/lib${base}.so.* 2>/dev/null | sort -V | tail -1)
+    [ -n "$real" ] || { echo "lib${base} not found in $LIB_DIR" >&2; exit 1; }
+    soname=$(objdump -p "$real" | awk '/SONAME/ {print $2}')
+    cp "$real" "$STAGE/$soname"
+done
 cp "$LIBSPEECH" "$STAGE/models/diarize/libspeech.so.4"
 cp "$LIBSPEECH" "$STAGE/models/diarize/libspeech.so"
 cp "$ROOT/packaging/download-models.sh" "$STAGE/download-models.sh"
