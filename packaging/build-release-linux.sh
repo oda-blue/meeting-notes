@@ -41,7 +41,12 @@ cp "$ROOT/packaging/README.dist-linux.txt" "$STAGE/README.txt"
 cp -r "$ROOT/app/prompts" "$STAGE/prompts"
 cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
 cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$STAGE/THIRD-PARTY-NOTICES.txt"
-cp "$ROOT"/packaging/licenses/*.txt "$STAGE/licenses/" 2>/dev/null || true
+# Linux 版には Windows 専用の部品（NAudio・dotnet）の表記は要らない
+cp "$ROOT"/packaging/licenses/whisper.cpp-LICENSE.txt "$STAGE/licenses/" 2>/dev/null || true
+# libspeech.so は speech.cpp（MIT）からのビルド。ライセンスはビルド元から取れる時だけ入れる
+for lic in "$HOME/speech.cpp/LICENSE" "$HOME/speech.cpp/LICENSE.md"; do
+    [ -f "$lic" ] && cp "$lic" "$STAGE/licenses/speech.cpp-LICENSE.txt" && break
+done
 
 # backend/dl checks: the binaries must not depend on anything unusual
 echo "== ldd meeting-notes =="
