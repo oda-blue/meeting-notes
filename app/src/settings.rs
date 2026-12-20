@@ -644,13 +644,26 @@ mod tests {
 
     #[test]
     fn claude_code_found_follows_the_version_exit_code() {
-        // fake claude.cmd files: exit 0 -> "found", nonzero -> "not found"
+        // fake claude scripts: exit 0 -> "found", nonzero -> "not found"
         let root = test_dir("claude");
-        let ok = root.join("fake-claude.cmd");
-        let bad = root.join("bad-claude.cmd");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(&ok, "@exit /b 0\r\n").unwrap();
-        std::fs::write(&bad, "@exit /b 7\r\n").unwrap();
+        #[cfg(windows)]
+        let (ok, bad) = (root.join("fake-claude.cmd"), root.join("bad-claude.cmd"));
+        #[cfg(not(windows))]
+        let (ok, bad) = (root.join("fake-claude"), root.join("bad-claude"));
+        #[cfg(windows)]
+        {
+            std::fs::write(&ok, "@exit /b 0\r\n").unwrap();
+            std::fs::write(&bad, "@exit /b 7\r\n").unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&ok, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::write(&bad, "#!/bin/sh\nexit 7\n").unwrap();
+            std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert!(claude_code_found(&ok));
         assert!(!claude_code_found(&bad));
         assert!(!claude_code_found(std::path::Path::new("mn-no-such-claude-xyz")));

@@ -1205,9 +1205,17 @@ pub const ggml_type_GGML_TYPE_TQ1_0: ggml_type = 34;
 pub const ggml_type_GGML_TYPE_TQ2_0: ggml_type = 35;
 pub const ggml_type_GGML_TYPE_MXFP4: ggml_type = 39;
 pub const ggml_type_GGML_TYPE_COUNT: ggml_type = 40;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_type = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_type = ::std::os::raw::c_int;
 pub const ggml_prec_GGML_PREC_DEFAULT: ggml_prec = 0;
 pub const ggml_prec_GGML_PREC_F32: ggml_prec = 10;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_prec = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_prec = ::std::os::raw::c_int;
 pub const ggml_ftype_GGML_FTYPE_UNKNOWN: ggml_ftype = -1;
 pub const ggml_ftype_GGML_FTYPE_ALL_F32: ggml_ftype = 0;
@@ -1331,6 +1339,10 @@ pub const ggml_op_GGML_OP_OPT_STEP_ADAMW: ggml_op = 92;
 pub const ggml_op_GGML_OP_OPT_STEP_SGD: ggml_op = 93;
 pub const ggml_op_GGML_OP_GLU: ggml_op = 94;
 pub const ggml_op_GGML_OP_COUNT: ggml_op = 95;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_op = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_op = ::std::os::raw::c_int;
 pub const ggml_unary_op_GGML_UNARY_OP_ABS: ggml_unary_op = 0;
 pub const ggml_unary_op_GGML_UNARY_OP_SGN: ggml_unary_op = 1;
@@ -1355,6 +1367,10 @@ pub const ggml_unary_op_GGML_UNARY_OP_CEIL: ggml_unary_op = 19;
 pub const ggml_unary_op_GGML_UNARY_OP_ROUND: ggml_unary_op = 20;
 pub const ggml_unary_op_GGML_UNARY_OP_TRUNC: ggml_unary_op = 21;
 pub const ggml_unary_op_GGML_UNARY_OP_COUNT: ggml_unary_op = 22;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_unary_op = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_unary_op = ::std::os::raw::c_int;
 pub const ggml_glu_op_GGML_GLU_OP_REGLU: ggml_glu_op = 0;
 pub const ggml_glu_op_GGML_GLU_OP_GEGLU: ggml_glu_op = 1;
@@ -1363,10 +1379,18 @@ pub const ggml_glu_op_GGML_GLU_OP_SWIGLU_OAI: ggml_glu_op = 3;
 pub const ggml_glu_op_GGML_GLU_OP_GEGLU_ERF: ggml_glu_op = 4;
 pub const ggml_glu_op_GGML_GLU_OP_GEGLU_QUICK: ggml_glu_op = 5;
 pub const ggml_glu_op_GGML_GLU_OP_COUNT: ggml_glu_op = 6;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_glu_op = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_glu_op = ::std::os::raw::c_int;
 pub const ggml_object_type_GGML_OBJECT_TYPE_TENSOR: ggml_object_type = 0;
 pub const ggml_object_type_GGML_OBJECT_TYPE_GRAPH: ggml_object_type = 1;
 pub const ggml_object_type_GGML_OBJECT_TYPE_WORK_BUFFER: ggml_object_type = 2;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_object_type = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_object_type = ::std::os::raw::c_int;
 pub const ggml_log_level_GGML_LOG_LEVEL_NONE: ggml_log_level = 0;
 pub const ggml_log_level_GGML_LOG_LEVEL_DEBUG: ggml_log_level = 1;
@@ -1374,16 +1398,28 @@ pub const ggml_log_level_GGML_LOG_LEVEL_INFO: ggml_log_level = 2;
 pub const ggml_log_level_GGML_LOG_LEVEL_WARN: ggml_log_level = 3;
 pub const ggml_log_level_GGML_LOG_LEVEL_ERROR: ggml_log_level = 4;
 pub const ggml_log_level_GGML_LOG_LEVEL_CONT: ggml_log_level = 5;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_log_level = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_log_level = ::std::os::raw::c_int;
 pub const ggml_tensor_flag_GGML_TENSOR_FLAG_INPUT: ggml_tensor_flag = 1;
 pub const ggml_tensor_flag_GGML_TENSOR_FLAG_OUTPUT: ggml_tensor_flag = 2;
 pub const ggml_tensor_flag_GGML_TENSOR_FLAG_PARAM: ggml_tensor_flag = 4;
 pub const ggml_tensor_flag_GGML_TENSOR_FLAG_LOSS: ggml_tensor_flag = 8;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_tensor_flag = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_tensor_flag = ::std::os::raw::c_int;
 pub const ggml_tri_type_GGML_TRI_TYPE_UPPER_DIAG: ggml_tri_type = 0;
 pub const ggml_tri_type_GGML_TRI_TYPE_UPPER: ggml_tri_type = 1;
 pub const ggml_tri_type_GGML_TRI_TYPE_LOWER_DIAG: ggml_tri_type = 2;
 pub const ggml_tri_type_GGML_TRI_TYPE_LOWER: ggml_tri_type = 3;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_tri_type = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_tri_type = ::std::os::raw::c_int;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2969,6 +3005,10 @@ unsafe extern "C" {
 pub const ggml_op_pool_GGML_OP_POOL_MAX: ggml_op_pool = 0;
 pub const ggml_op_pool_GGML_OP_POOL_AVG: ggml_op_pool = 1;
 pub const ggml_op_pool_GGML_OP_POOL_COUNT: ggml_op_pool = 2;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_op_pool = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_op_pool = ::std::os::raw::c_int;
 unsafe extern "C" {
     pub fn ggml_pool_1d(
@@ -3011,9 +3051,17 @@ pub const ggml_scale_mode_GGML_SCALE_MODE_NEAREST: ggml_scale_mode = 0;
 pub const ggml_scale_mode_GGML_SCALE_MODE_BILINEAR: ggml_scale_mode = 1;
 pub const ggml_scale_mode_GGML_SCALE_MODE_BICUBIC: ggml_scale_mode = 2;
 pub const ggml_scale_mode_GGML_SCALE_MODE_COUNT: ggml_scale_mode = 3;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_scale_mode = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_scale_mode = ::std::os::raw::c_int;
 pub const ggml_scale_flag_GGML_SCALE_FLAG_ALIGN_CORNERS: ggml_scale_flag = 256;
 pub const ggml_scale_flag_GGML_SCALE_FLAG_ANTIALIAS: ggml_scale_flag = 512;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_scale_flag = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_scale_flag = ::std::os::raw::c_int;
 unsafe extern "C" {
     pub fn ggml_upscale(
@@ -3138,6 +3186,10 @@ unsafe extern "C" {
 }
 pub const ggml_sort_order_GGML_SORT_ORDER_ASC: ggml_sort_order = 0;
 pub const ggml_sort_order_GGML_SORT_ORDER_DESC: ggml_sort_order = 1;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_sort_order = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_sort_order = ::std::os::raw::c_int;
 unsafe extern "C" {
     pub fn ggml_argsort(
@@ -3850,6 +3902,10 @@ pub const ggml_backend_buffer_usage_GGML_BACKEND_BUFFER_USAGE_WEIGHTS: ggml_back
     1;
 pub const ggml_backend_buffer_usage_GGML_BACKEND_BUFFER_USAGE_COMPUTE: ggml_backend_buffer_usage =
     2;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_backend_buffer_usage = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_backend_buffer_usage = ::std::os::raw::c_int;
 unsafe extern "C" {
     pub fn ggml_backend_buffer_name(buffer: ggml_backend_buffer_t)
@@ -4050,6 +4106,10 @@ pub const ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_CPU: ggml_backend_dev_t
 pub const ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU: ggml_backend_dev_type = 1;
 pub const ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU: ggml_backend_dev_type = 2;
 pub const ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_ACCEL: ggml_backend_dev_type = 3;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_backend_dev_type = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_backend_dev_type = ::std::os::raw::c_int;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -4483,6 +4543,10 @@ pub const ggml_numa_strategy_GGML_NUMA_STRATEGY_ISOLATE: ggml_numa_strategy = 2;
 pub const ggml_numa_strategy_GGML_NUMA_STRATEGY_NUMACTL: ggml_numa_strategy = 3;
 pub const ggml_numa_strategy_GGML_NUMA_STRATEGY_MIRROR: ggml_numa_strategy = 4;
 pub const ggml_numa_strategy_GGML_NUMA_STRATEGY_COUNT: ggml_numa_strategy = 5;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type ggml_numa_strategy = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type ggml_numa_strategy = ::std::os::raw::c_int;
 unsafe extern "C" {
     pub fn ggml_numa_init(numa: ggml_numa_strategy);
@@ -4786,6 +4850,10 @@ pub const whisper_alignment_heads_preset_WHISPER_AHEADS_LARGE_V3: whisper_alignm
     13;
 pub const whisper_alignment_heads_preset_WHISPER_AHEADS_LARGE_V3_TURBO:
     whisper_alignment_heads_preset = 14;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type whisper_alignment_heads_preset = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type whisper_alignment_heads_preset = ::std::os::raw::c_int;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -4924,6 +4992,10 @@ pub const whisper_gretype_WHISPER_GRETYPE_CHAR: whisper_gretype = 3;
 pub const whisper_gretype_WHISPER_GRETYPE_CHAR_NOT: whisper_gretype = 4;
 pub const whisper_gretype_WHISPER_GRETYPE_CHAR_RNG_UPPER: whisper_gretype = 5;
 pub const whisper_gretype_WHISPER_GRETYPE_CHAR_ALT: whisper_gretype = 6;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type whisper_gretype = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type whisper_gretype = ::std::os::raw::c_int;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -5320,6 +5392,10 @@ unsafe extern "C" {
 }
 pub const whisper_sampling_strategy_WHISPER_SAMPLING_GREEDY: whisper_sampling_strategy = 0;
 pub const whisper_sampling_strategy_WHISPER_SAMPLING_BEAM_SEARCH: whisper_sampling_strategy = 1;
+// unsigned on Linux bindgen, int under MSVC; mirrors the cfg_attr reprs in whisper-rs.
+#[cfg(any(not(windows), target_env = "gnu"))]
+pub type whisper_sampling_strategy = ::std::os::raw::c_uint;
+#[cfg(all(windows, not(target_env = "gnu")))]
 pub type whisper_sampling_strategy = ::std::os::raw::c_int;
 pub type whisper_new_segment_callback = ::std::option::Option<
     unsafe extern "C" fn(
