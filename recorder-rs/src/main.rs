@@ -38,10 +38,14 @@ fn usage() -> ! {
 }
 
 struct Args {
-    out: PathBuf,
+    out: Option<PathBuf>,
     mic: Option<String>,
     system: Option<String>,
     capture_system: bool,
+    list_devices: bool,
+    levels_ms: Option<u32>,
+    watch_levels: bool,
+    interval_ms: u64,
 }
 
 fn parse_args() -> Args {
@@ -49,6 +53,10 @@ fn parse_args() -> Args {
     let mut mic = None;
     let mut sys = None;
     let mut capture_system = true;
+    let mut list_devices = false;
+    let mut levels_ms = None;
+    let mut watch_levels = false;
+    let mut interval_ms = 150u64;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -56,17 +64,35 @@ fn parse_args() -> Args {
             "--mic" => mic = it.next(),
             "--system" => sys = it.next(),
             "--no-system" => capture_system = false,
+            "--list-devices" => list_devices = true,
+            "--watch-levels" => watch_levels = true,
+            "--levels" => {
+                levels_ms = match it.next().and_then(|v| v.parse::<u32>().ok()).filter(|&v| v > 0) {
+                    Some(v) => Some(v.min(30000)),
+                    None => usage(),
+                }
+            }
+            "--interval" => {
+                interval_ms = match it.next().and_then(|v| v.parse::<u64>().ok()).filter(|&v| v > 0) {
+                    Some(v) => v.max(50),
+                    None => usage(),
+                }
+            }
             _ => usage(),
         }
     }
-    match out {
-        Some(out) => Args {
-            out,
-            mic,
-            system: sys,
-            capture_system,
-        },
-        None => usage(),
+    if !list_devices && !watch_levels && out.is_none() {
+        usage();
+    }
+    Args {
+        out,
+        mic,
+        system: sys,
+        capture_system,
+        list_devices,
+        levels_ms,
+        watch_levels,
+        interval_ms,
     }
 }
 
@@ -79,8 +105,8 @@ fn brief(stats: &StreamStats) -> serde_json::Value {
         "durationMs": stats.duration_ms(),
         "paddedMs": stats.padded_ms(),
         "error": stats.error.lock().unwrap().clone(),
-        "reconnects": 0,
-        "reconnecting": false,
+        "reconnects": stats.reconnects.load(Ordering::SeqCst),
+        "reconnecting": stats.reconnecting.load(Ordering::SeqCst),
     })
 }
 
@@ -96,6 +122,7 @@ fn start_stream(
     wav_path: PathBuf,
     session_t0: Instant,
     stop: Arc<AtomicBool>,
+    out_lock: Arc<Mutex<()>>,
 ) -> Result<StreamHandle, String> {
     let stats = Arc::new(StreamStats::new());
     *stats.device.lock().unwrap() = device.clone().unwrap_or_else(|| "(default)".to_string());
@@ -114,23 +141,72 @@ fn start_stream(
     let cap_stop = stop.clone();
     let log_kind = kind.to_string();
     let dev = device.clone();
+    let cap_stats = stats.clone();
     let capture = std::thread::spawn(move || {
+        let events = move |v: serde_json::Value| {
+            let _g = out_lock.lock();
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{}", serde_json::to_string(&v).unwrap_or_default());
+            let _ = out.flush();
+        };
         capture::capture_loop(dev.as_deref(), kind, tx, session_t0, cap_stop, &move |m| {
             log(&format!("[{log_kind}] {m}"));
-        })
+        }, cap_stats, &events)
     });
 
     Ok(StreamHandle { stats, writer, capture })
 }
 
+fn spawn_stdin_stop(stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(l) if l.trim().eq_ignore_ascii_case("stop") => break,
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+}
+
 fn main() {
     let args = parse_args();
-    let out_dir = std::fs::canonicalize(&args.out).unwrap_or_else(|_| args.out.clone());
+
+    if args.list_devices {
+        match mn_recorder::devicelist::list_devices_json(args.levels_ms) {
+            Ok(line) => {
+                println!("{line}");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                println!("{}", serde_json::json!({"type": "error", "message": e}));
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if args.watch_levels {
+        let stop = Arc::new(AtomicBool::new(false));
+        spawn_stdin_stop(stop.clone());
+        let code = mn_recorder::watcher::watch_levels(
+            args.mic.as_deref(),
+            args.system.as_deref(),
+            args.interval_ms,
+            stop,
+        );
+        std::process::exit(code);
+    }
+
+    let out_dir = std::fs::canonicalize(args.out.as_ref().unwrap()).unwrap_or_else(|_| args.out.clone().unwrap());
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         Emit(Mutex::new(())).line(serde_json::json!({"type": "error", "message": format!("cannot create {}: {e}", out_dir.display())}));
         std::process::exit(1);
     }
 
+    let out_lock = Arc::new(Mutex::new(()));
     let emit = Emit(Mutex::new(()));
     let session_t0 = Instant::now();
     let stop = Arc::new(AtomicBool::new(false));
@@ -146,10 +222,16 @@ fn main() {
 
     let mut issues: Vec<serde_json::Value> = Vec::new();
 
-    // mic: explicit name or the server's default source
-    let mic_device = match &args.mic {
-        Some(name) => Some(name.clone()),
-        None => devices.default_source.clone(),
+    // resolve names the same way the device list does: a mic spec may be the
+    // pulse name or the description of a source; a system spec may name a sink
+    // (its monitor is recorded) or a monitor source directly
+    let inv = mn_recorder::devicelist::enumerate().ok();
+    let mic_device = match &inv {
+        Some(inv) => mn_recorder::watcher::resolve_mic(inv, args.mic.as_deref()).source,
+        None => match &args.mic {
+            Some(name) => Some(name.clone()),
+            None => devices.default_source.clone(),
+        },
     };
     if args.mic.is_none() && devices.default_source.is_none() {
         issues.push(serde_json::json!({"stream": "mic", "code": "no-default-source", "message": "既定のマイクがありません"}));
@@ -158,22 +240,24 @@ fn main() {
         issues.push(serde_json::json!({"stream": "mic", "code": "default-is-monitor", "message": "既定の入力はマイクではなくモニターです"}));
     }
 
-    // system: monitor of the named sink or of the default sink
     let sys_device = if args.capture_system {
-        match &args.system {
-            Some(name) => Some(name.clone()),
-            None => devices.default_monitor.clone(),
+        match &inv {
+            Some(inv) => mn_recorder::watcher::resolve_system(inv, args.system.as_deref(), &inv.all_source_names).source,
+            None => match &args.system {
+                Some(name) => Some(name.clone()),
+                None => devices.default_monitor.clone(),
+            },
         }
     } else {
         None
     };
-    if args.capture_system && args.system.is_none() && devices.default_monitor.is_none() {
+    if args.capture_system && sys_device.is_none() {
         issues.push(serde_json::json!({"stream": "system", "code": "no-monitor", "message": "既定の出力のモニターがありません"}));
     }
 
     let mut mic_handle = None;
     if mic_device.is_some() {
-        match start_stream("mic", mic_device, out_dir.join("mic.wav"), session_t0, stop.clone()) {
+        match start_stream("mic", mic_device, out_dir.join("mic.wav"), session_t0, stop.clone(), out_lock.clone()) {
             Ok(h) => mic_handle = Some(h),
             Err(e) => issues.push(serde_json::json!({"stream": "mic", "code": "start-failed", "message": e})),
         }
@@ -181,7 +265,7 @@ fn main() {
 
     let mut sys_handle = None;
     if sys_device.is_some() {
-        match start_stream("system", sys_device, out_dir.join("system.wav"), session_t0, stop.clone()) {
+        match start_stream("system", sys_device, out_dir.join("system.wav"), session_t0, stop.clone(), out_lock.clone()) {
             Ok(h) => sys_handle = Some(h),
             Err(e) => issues.push(serde_json::json!({"stream": "system", "code": "start-failed", "message": e})),
         }
@@ -204,21 +288,7 @@ fn main() {
     }));
 
     // stdin watcher: "stop" or EOF ends the session.
-    {
-        let stop = stop.clone();
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                match line {
-                    Ok(l) if l.trim().eq_ignore_ascii_case("stop") => break,
-                    Ok(_) => continue,
-                    Err(_) => break,
-                }
-            }
-            stop.store(true, Ordering::SeqCst);
-        });
-    }
+    spawn_stdin_stop(stop.clone());
 
     // status emitter: once a second until stopped
     let status_stop = stop.clone();

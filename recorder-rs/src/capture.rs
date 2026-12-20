@@ -120,23 +120,18 @@ pub fn inspect_server() -> Result<Devices, String> {
     })
 }
 
-/// Opens one record stream on `device` (None = server default) and copies
-/// everything it delivers into `tx`, timestamped on the session clock.
-///
-/// Uses the asynchronous stream API with a small explicit fragment size.
-/// pa_simple was tried first and abandoned: with no buffer attributes the
-/// server (pipewire-pulse) buffers seconds of audio and delivers it in fast
-/// catch-up bursts, which destroys the timing of the recording. A 40 ms
-/// fragsize makes the server deliver in real time.
-///
-/// Blocks in the mainloop; returns when the stream errors or `stop` is set.
-pub fn capture_loop(
+/// One attempt at capturing: opens the stream and runs until it breaks or
+/// `stop` is set. `on_running` fires once when the stream first reaches the
+/// ready state (proof that the device could be opened). Returns Err(reason)
+/// when the stream or the server connection failed.
+fn capture_once(
     device: Option<&str>,
     stream_name: &str,
-    tx: std::sync::mpsc::SyncSender<Chunk>,
+    tx: &std::sync::mpsc::SyncSender<Chunk>,
     session_t0: std::time::Instant,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     log: &dyn Fn(&str),
+    on_running: &dyn Fn(),
 ) -> Result<(), String> {
     use libpulse_binding::mainloop::standard::{IterateResult, Mainloop};
 
@@ -214,24 +209,121 @@ pub fn capture_loop(
         .connect_record(device, Some(&attrs), libpulse_binding::stream::FlagSet::NOFLAGS)
         .map_err(|e| format!("cannot connect the record stream: {e}"))?;
 
-    // drive the mainloop until stop or stream failure
+    let mut running_seen = false;
     loop {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
         }
         match stream_rc.borrow().get_state() {
+            libpulse_binding::stream::State::Ready => {
+                if !running_seen {
+                    running_seen = true;
+                    on_running();
+                }
+            }
             libpulse_binding::stream::State::Failed => {
                 log("record stream failed");
                 return Err("stream-failed".to_string());
             }
             libpulse_binding::stream::State::Terminated => {
-                return Ok(());
+                return Err("stream-terminated".to_string());
             }
             _ => {}
+        }
+        if matches!(context.get_state(), State::Failed | State::Terminated) {
+            log("the pulse server connection dropped");
+            return Err("server-disconnected".to_string());
         }
         if let IterateResult::Err(_) = mainloop.iterate(false) {
             return Err("pulse mainloop failed".to_string());
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Opens one record stream on `device` (None = server default) and copies
+/// everything it delivers into `tx`, timestamped on the session clock.
+///
+/// Uses the asynchronous stream API with a small explicit fragment size.
+/// pa_simple was tried first and abandoned: with no buffer attributes the
+/// server (pipewire-pulse) buffers seconds of audio and delivers it in fast
+/// catch-up bursts, which destroys the timing of the recording. A 40 ms
+/// fragsize makes the server deliver in real time.
+///
+/// When the stream or the server connection breaks after a successful start
+/// (device unplugged, sound server restarted), the capture is opened again
+/// after a short wait, following the Windows recorder: the writer side keeps
+/// padding silence in the meantime, so the file stays on the session clock.
+/// `events` receives the reconnecting/reconnected JSON the host reads.
+/// A stream that never opens at all is a plain startup failure instead.
+/// Blocks until `stop`.
+pub fn capture_loop(
+    device: Option<&str>,
+    stream_name: &str,
+    tx: std::sync::mpsc::SyncSender<Chunk>,
+    session_t0: std::time::Instant,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    log: &dyn Fn(&str),
+    stats: std::sync::Arc<crate::timeline::StreamStats>,
+    events: &dyn Fn(serde_json::Value),
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let ever_connected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let announced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let was_retry = announced.load(Ordering::SeqCst);
+        let on_running = {
+            let ever = ever_connected.clone();
+            let stats = stats.clone();
+            let announced2 = announced.clone();
+            move || {
+                ever.store(true, Ordering::SeqCst);
+                if was_retry {
+                    stats.reconnecting.store(false, Ordering::SeqCst);
+                    announced2.store(false, Ordering::SeqCst);
+                    events(serde_json::json!({
+                        "type": "reconnected",
+                        "event": "reconnected",
+                        "stream": stream_name,
+                        "device": device.unwrap_or("(default)"),
+                    }));
+                    log("reconnected");
+                }
+            }
+        };
+        let result = capture_once(device, stream_name, &tx, session_t0, &stop, log, &on_running);
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        match result {
+            Ok(()) => return Ok(()),
+            Err(reason) => {
+                if !ever_connected.load(Ordering::SeqCst) {
+                    // never opened at all: a plain startup failure
+                    return Err(reason);
+                }
+                if !announced.load(Ordering::SeqCst) {
+                    announced.store(true, Ordering::SeqCst);
+                    stats.reconnecting.store(true, Ordering::SeqCst);
+                    events(serde_json::json!({
+                        "type": "reconnecting",
+                        "event": "reconnecting",
+                        "stream": stream_name,
+                        "reason": reason,
+                    }));
+                }
+                log(&format!("capture lost ({reason}); retrying"));
+                stats.reconnects.fetch_add(1, Ordering::SeqCst);
+                for _ in 0..40 {
+                    if stop.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
     }
 }

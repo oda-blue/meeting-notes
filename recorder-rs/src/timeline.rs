@@ -33,6 +33,8 @@ pub struct StreamStats {
     pub padded_frames: AtomicU64,
     pub receiving_audio: AtomicBool,
     pub active: AtomicBool,
+    pub reconnects: AtomicU64,
+    pub reconnecting: AtomicBool,
     pub device: std::sync::Mutex<String>,
     pub error: std::sync::Mutex<Option<String>>,
 }
@@ -44,6 +46,8 @@ impl StreamStats {
             padded_frames: AtomicU64::new(0),
             receiving_audio: AtomicBool::new(false),
             active: AtomicBool::new(false),
+            reconnects: AtomicU64::new(0),
+            reconnecting: AtomicBool::new(false),
             device: std::sync::Mutex::new(String::new()),
             error: std::sync::Mutex::new(None),
         }
