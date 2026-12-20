@@ -200,6 +200,9 @@ fn main() {
         }
     } else {
         config.define("BUILD_SHARED_LIBS", "OFF");
+        // distribution binaries must run on any x86-64 machine, not just the
+        // build host: no -march=native (compatibility over efficiency).
+        config.define("GGML_NATIVE", "OFF");
     }
 
     // ggml's asserts and logs embed __FILE__, which would put this machine's build

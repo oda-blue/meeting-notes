@@ -1334,6 +1334,9 @@ impl App {
                     text_label(ui, note, 12.0, WEAK, false);
                 });
         }
+        // the CUDA pack is a Windows-only artifact (NVIDIA driver + DLL zip);
+        // on Linux there is nothing useful to download here
+        #[cfg(windows)]
         self.cuda_pack_ui(ui);
         ui.add_space(4.0);
         self.conf_draft = Some(draft);
@@ -1342,6 +1345,7 @@ impl App {
     /// The CUDA pack part of the settings page: whether this PC has an NVIDIA GPU, whether
     /// the pack is already in, and the download with its progress. The pack only helps PCs
     /// with an NVIDIA GPU; without one there is nothing to do here (Vulkan is already fast).
+    #[cfg(windows)]
     fn cuda_pack_ui(&mut self, ui: &mut Ui) {
         ui.add_space(14.0);
         ui.label(bold("CUDA パック", 13.0));
