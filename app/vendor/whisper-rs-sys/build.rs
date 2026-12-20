@@ -203,6 +203,19 @@ fn main() {
         // distribution binaries must run on any x86-64 machine, not just the
         // build host: no -march=native (compatibility over efficiency).
         config.define("GGML_NATIVE", "OFF");
+        // ggml enables these by default even with GGML_NATIVE=OFF and then appends
+        // -mavx2/-mfma/... to the compile line, which crashes pre-AVX machines
+        // (same trap as speech.cpp). SSE2-only baseline: the FP hot loops gain
+        // little from SSE4.x; the big wins (AVX/FMA) are off-limits anyway.
+        if target.contains("x86_64") {
+            config.define("GGML_AVX", "OFF");
+            config.define("GGML_AVX2", "OFF");
+            config.define("GGML_AVX512", "OFF");
+            config.define("GGML_FMA", "OFF");
+            config.define("GGML_F16C", "OFF");
+            config.define("GGML_BMI2", "OFF");
+            config.define("GGML_SSE42", "OFF");
+        }
     }
 
     // ggml's asserts and logs embed __FILE__, which would put this machine's build
