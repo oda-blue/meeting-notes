@@ -119,6 +119,8 @@ struct StreamHandle {
 fn start_stream(
     kind: &'static str,
     device: Option<String>,
+    follow_default: bool,
+    resolve: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     wav_path: PathBuf,
     session_t0: Instant,
     stop: Arc<AtomicBool>,
@@ -149,7 +151,8 @@ fn start_stream(
             let _ = writeln!(out, "{}", serde_json::to_string(&v).unwrap_or_default());
             let _ = out.flush();
         };
-        capture::capture_loop(dev.as_deref(), kind, tx, session_t0, cap_stop, &move |m| {
+    let _ = dev;
+        capture::capture_loop(&*resolve, follow_default, kind, tx, session_t0, cap_stop, &move |m| {
             log(&format!("[{log_kind}] {m}"));
         }, cap_stats, &events)
     });
@@ -255,9 +258,38 @@ fn main() {
         issues.push(serde_json::json!({"stream": "system", "code": "no-monitor", "message": "既定の出力のモニターがありません"}));
     }
 
+    // resolvers for the capture threads: a requested device is fixed, the
+    // automatic choice is re-resolved on every (re)connect so the recording
+    // follows the server's default across device changes
+    let mic_spec = args.mic.clone();
+    let mic_resolver: Arc<dyn Fn() -> Option<String> + Send + Sync> = Arc::new(move || {
+        if let Some(spec) = &mic_spec {
+            // requested: resolve the name again (the device may be back)
+            if let Ok(inv) = mn_recorder::devicelist::enumerate() {
+                return mn_recorder::watcher::resolve_mic(&inv, Some(spec.as_str())).source;
+            }
+            return Some(spec.clone());
+        }
+        mn_recorder::devicelist::enumerate()
+            .ok()
+            .and_then(|inv| mn_recorder::watcher::resolve_mic(&inv, None).source)
+    });
+    let sys_spec = args.system.clone();
+    let sys_resolver: Arc<dyn Fn() -> Option<String> + Send + Sync> = Arc::new(move || {
+        if let Some(spec) = &sys_spec {
+            if let Ok(inv) = mn_recorder::devicelist::enumerate() {
+                return mn_recorder::watcher::resolve_system(&inv, Some(spec.as_str()), &inv.all_source_names).source;
+            }
+            return Some(spec.clone());
+        }
+        mn_recorder::devicelist::enumerate()
+            .ok()
+            .and_then(|inv| mn_recorder::watcher::resolve_system(&inv, None, &inv.all_source_names).source)
+    });
+
     let mut mic_handle = None;
     if mic_device.is_some() {
-        match start_stream("mic", mic_device, out_dir.join("mic.wav"), session_t0, stop.clone(), out_lock.clone()) {
+        match start_stream("mic", mic_device, args.mic.is_none(), mic_resolver, out_dir.join("mic.wav"), session_t0, stop.clone(), out_lock.clone()) {
             Ok(h) => mic_handle = Some(h),
             Err(e) => issues.push(serde_json::json!({"stream": "mic", "code": "start-failed", "message": e})),
         }
@@ -265,7 +297,7 @@ fn main() {
 
     let mut sys_handle = None;
     if sys_device.is_some() {
-        match start_stream("system", sys_device, out_dir.join("system.wav"), session_t0, stop.clone(), out_lock.clone()) {
+        match start_stream("system", sys_device, args.system.is_none(), sys_resolver, out_dir.join("system.wav"), session_t0, stop.clone(), out_lock.clone()) {
             Ok(h) => sys_handle = Some(h),
             Err(e) => issues.push(serde_json::json!({"stream": "system", "code": "start-failed", "message": e})),
         }

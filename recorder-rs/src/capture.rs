@@ -132,6 +132,7 @@ fn capture_once(
     stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     log: &dyn Fn(&str),
     on_running: &dyn Fn(),
+    follow_default: bool,
 ) -> Result<(), String> {
     use libpulse_binding::mainloop::standard::{IterateResult, Mainloop};
 
@@ -157,6 +158,27 @@ fn capture_once(
     }
     if !ready {
         return Err("timed out reaching the pulse server".to_string());
+    }
+
+    // watch for device removal: the stream's device index is compared
+    // against removed source/sink indices. pipewire-pulse keeps an orphaned
+    // monitor stream alive feeding silence, so without this an unplugged
+    // device would never be noticed.
+    let removed: std::rc::Rc<std::cell::RefCell<Vec<u32>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    {
+        use libpulse_binding::context::subscribe::{Facility, InterestMaskSet, Operation};
+        let rem = removed.clone();
+        context.set_subscribe_callback(Some(Box::new(move |facility, operation, index| {
+            if operation == Some(Operation::Removed)
+                && matches!(facility, Some(Facility::Source) | Some(Facility::Sink))
+            {
+                rem.borrow_mut().push(index);
+            }
+        })));
+        let mask = InterestMaskSet::from_bits_truncate(
+            Facility::Source.to_interest_mask().bits() | Facility::Sink.to_interest_mask().bits(),
+        );
+        context.subscribe(mask, |_| {});
     }
 
     let stream = Stream::new(&mut context, stream_name, &spec(), None).ok_or("cannot create the record stream")?;
@@ -220,6 +242,13 @@ fn capture_once(
                     running_seen = true;
                     on_running();
                 }
+                let dev_idx = stream_rc.borrow().get_device_index();
+                if let Some(idx) = dev_idx {
+                    if removed.borrow().contains(&idx) {
+                        log("the recording device was removed");
+                        return Err("device-removed".to_string());
+                    }
+                }
             }
             libpulse_binding::stream::State::Failed => {
                 log("record stream failed");
@@ -258,7 +287,8 @@ fn capture_once(
 /// A stream that never opens at all is a plain startup failure instead.
 /// Blocks until `stop`.
 pub fn capture_loop(
-    device: Option<&str>,
+    resolve: &dyn Fn() -> Option<String>,
+    follow_default: bool,
     stream_name: &str,
     tx: std::sync::mpsc::SyncSender<Chunk>,
     session_t0: std::time::Instant,
@@ -274,11 +304,20 @@ pub fn capture_loop(
         if stop.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // resolve fresh on every attempt: an automatic choice follows the
+        // server's default across reconnects, a requested device stays fixed
+        let device = resolve();
+        if device.is_none() {
+            return Err("no device to record".to_string());
+        }
+        *stats.device.lock().unwrap() = device.clone().unwrap_or_else(|| "(default)".to_string());
+        let device = device.unwrap();
         let was_retry = announced.load(Ordering::SeqCst);
         let on_running = {
             let ever = ever_connected.clone();
             let stats = stats.clone();
             let announced2 = announced.clone();
+            let devname = device.clone();
             move || {
                 ever.store(true, Ordering::SeqCst);
                 if was_retry {
@@ -288,13 +327,13 @@ pub fn capture_loop(
                         "type": "reconnected",
                         "event": "reconnected",
                         "stream": stream_name,
-                        "device": device.unwrap_or("(default)"),
+                        "device": devname,
                     }));
                     log("reconnected");
                 }
             }
         };
-        let result = capture_once(device, stream_name, &tx, session_t0, &stop, log, &on_running);
+        let result = capture_once(Some(device.as_str()), stream_name, &tx, session_t0, &stop, log, &on_running, follow_default);
         if stop.load(Ordering::SeqCst) {
             return Ok(());
         }
