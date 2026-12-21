@@ -16,8 +16,12 @@
 //!   "claude_path": "claude",
 //!   "always_on_top": false,
 //!   "max_screen_lines": 500,
-//!   "diarize": true                           (split the remote side by speaker after the meeting)
+//!   "diarize": true,                          (split the remote side by speaker after the meeting)
+//!   "anthropic_api_key": "sk-ant-...",            (engine "api" only; the environment variable wins when set)
+//!   "openai_compat_api_key": "sk-..."             (engine "openai" only; same precedence)
 //! }
+//!
+//! On Linux the file's permissions are kept at 0600 (owner only) because it can hold keys.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -63,6 +67,37 @@ impl Engine {
     }
 }
 
+/// Picks the effective API key: a non-empty environment variable wins over the
+/// settings-file value (existing env-var setups keep working unchanged). Blank
+/// values count as missing everywhere, so an empty field in the settings window
+/// erases the stored key.
+pub fn pick_key(env_val: Option<&str>, stored: &str) -> Option<String> {
+    if let Some(v) = env_val {
+        let v = v.trim();
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    let s = stored.trim();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+/// The key `engine` would use right now, from wherever it comes (env first, then
+/// the settings file); `None` when there is none anywhere. `Cli` has no key.
+pub fn engine_key(engine: &Engine, s: &Settings) -> Option<String> {
+    let stored = match engine {
+        Engine::Cli => return None,
+        Engine::Anthropic => &s.anthropic_api_key,
+        Engine::OpenAi => &s.openai_compat_api_key,
+    };
+    let env = engine.key_env().and_then(|v| std::env::var(v).ok());
+    pick_key(env.as_deref(), stored)
+}
+
 /// The minutes-related settings the settings window edits. The UI thread and the minutes
 /// worker share one `RwLock<MinutesConf>`, so a mid-meeting change applies from the next call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +110,10 @@ pub struct MinutesConf {
     /// engine `openai` only: endpoint base (POSTed as `<base>/chat/completions`) and model name
     pub openai_base_url: String,
     pub openai_model: String,
+    /// API keys as typed in the settings window (empty = not stored here; a set
+    /// environment variable still wins over these at call time)
+    pub anthropic_api_key: String,
+    pub openai_compat_api_key: String,
 }
 
 impl MinutesConf {
@@ -85,6 +124,8 @@ impl MinutesConf {
             live_model: s.live_model.clone(),
             openai_base_url: s.openai_base_url.clone(),
             openai_model: s.openai_model.clone(),
+            anthropic_api_key: s.anthropic_api_key.clone(),
+            openai_compat_api_key: s.openai_compat_api_key.clone(),
         }
     }
 
@@ -95,6 +136,8 @@ impl MinutesConf {
         self.live_model = self.live_model.trim().to_string();
         self.openai_base_url = self.openai_base_url.trim().to_string();
         self.openai_model = self.openai_model.trim().to_string();
+        self.anthropic_api_key = self.anthropic_api_key.trim().to_string();
+        self.openai_compat_api_key = self.openai_compat_api_key.trim().to_string();
     }
 
     /// Copies the five keys onto `s` (the worker refreshes its snapshot this way before a call).
@@ -104,6 +147,8 @@ impl MinutesConf {
         s.live_model = self.live_model.clone();
         s.openai_base_url = self.openai_base_url.clone();
         s.openai_model = self.openai_model.clone();
+        s.anthropic_api_key = self.anthropic_api_key.clone();
+        s.openai_compat_api_key = self.openai_compat_api_key.clone();
     }
 
     /// Err(reason) blocks saving. Only the fields of the selected engine are checked;
@@ -257,6 +302,10 @@ pub struct Settings {
     pub max_screen_lines: usize,
     /// false = skip the after-meeting speaker split.
     pub diarize: bool,
+    /// API keys typed in the settings window (empty = not set here). The environment
+    /// variable of the same engine wins over these when both are present.
+    pub anthropic_api_key: String,
+    pub openai_compat_api_key: String,
     /// where the settings were read from (None = defaults only)
     pub source: Option<PathBuf>,
 }
@@ -321,6 +370,8 @@ impl Settings {
             always_on_top: false,
             max_screen_lines: 500,
             diarize: true,
+            anthropic_api_key: String::new(),
+            openai_compat_api_key: String::new(),
             source: None,
         };
         let mut cands: Vec<PathBuf> = Vec::new();
@@ -397,6 +448,13 @@ impl Settings {
             if let Some(x) = v["diarize"].as_bool() {
                 s.diarize = x;
             }
+            if let Some(x) = v["anthropic_api_key"].as_str() {
+                s.anthropic_api_key = x.to_string();
+            }
+            if let Some(x) = v["openai_compat_api_key"].as_str() {
+                s.openai_compat_api_key = x.to_string();
+            }
+            owner_only_permissions(&c);
             s.source = Some(c);
             break;
         }
@@ -414,7 +472,13 @@ fn write_keys(path: &Path, pairs: &[(&str, serde_json::Value)]) -> std::io::Resu
         .filter(|v| v.is_object())
         .unwrap_or_else(|| serde_json::json!({}));
     for (key, value) in pairs {
-        v[key] = value.clone();
+        if value.is_null() {
+            if let Some(m) = v.as_object_mut() {
+                m.remove(*key);
+            }
+        } else {
+            v[key] = value.clone();
+        }
     }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -424,8 +488,24 @@ fn write_keys(path: &Path, pairs: &[(&str, serde_json::Value)]) -> std::io::Resu
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(&v).unwrap_or_default())?;
     std::fs::rename(&tmp, path)?;
+    owner_only_permissions(path);
     Ok(())
 }
+
+/// Linux: the settings file can hold API keys, so it must be readable by the owner
+/// only. Applied after every write and on load too, so files written before keys
+/// existed (or copied in) are tightened as well. Does nothing on Windows, where the
+/// per-user config folder is already private to the account.
+#[cfg(unix)]
+fn owner_only_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::metadata(path).map(|m| m.permissions().mode() & 0o777 != 0o600).unwrap_or(false) {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[cfg(not(unix))]
+fn owner_only_permissions(_path: &Path) {}
 
 impl Settings {
     /// Minutes engine name for logs and the GUI.
@@ -472,7 +552,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{api_key_set, claude_code_found, effective_model, http_url_is_insecure_external, probe_exit0, write_keys, Engine, MinutesConf};
+    use super::{api_key_set, claude_code_found, effective_model, engine_key, http_url_is_insecure_external, pick_key, probe_exit0, write_keys, Engine, MinutesConf, Settings};
 
     fn test_dir(name: &str) -> std::path::PathBuf {
         std::env::current_dir()
@@ -537,6 +617,8 @@ mod tests {
             live_model: "claude-b".into(),
             openai_base_url: String::new(),
             openai_model: String::new(),
+            anthropic_api_key: String::new(),
+            openai_compat_api_key: String::new(),
         };
         assert!(base.validate().is_ok());
         let mut c = base.clone();
@@ -575,12 +657,146 @@ mod tests {
             live_model: "\tclaude-b\n".into(),
             openai_base_url: " https://api.example.com/v1 ".into(),
             openai_model: " gpt-x  ".into(),
+            anthropic_api_key: "  sk-ant-x ".into(),
+            openai_compat_api_key: " sk-oai-y\t".into(),
         };
         c.normalize();
         assert_eq!(c.minutes_model, "claude-a");
         assert_eq!(c.live_model, "claude-b");
         assert_eq!(c.openai_base_url, "https://api.example.com/v1");
         assert_eq!(c.openai_model, "gpt-x");
+        assert_eq!(c.anthropic_api_key, "sk-ant-x");
+        assert_eq!(c.openai_compat_api_key, "sk-oai-y");
+    }
+
+    #[test]
+    fn pick_key_prefers_the_environment_and_treats_blank_as_missing() {
+        // the environment variable wins over the settings file
+        assert_eq!(pick_key(Some("env-key"), "file-key"), Some("env-key".to_string()));
+        // blank environment values fall through to the settings file
+        assert_eq!(pick_key(Some("   "), "file-key"), Some("file-key".to_string()));
+        assert_eq!(pick_key(None, "file-key"), Some("file-key".to_string()));
+        // whitespace around a key is trimmed
+        assert_eq!(pick_key(Some("  env-key  "), ""), Some("env-key".to_string()));
+        // blank everywhere means no key
+        assert_eq!(pick_key(None, ""), None);
+        assert_eq!(pick_key(Some(""), "  \t "), None);
+    }
+
+    /// A Settings with everything at its default except the two stored keys. Written out
+    /// as a literal instead of `Settings::load()` so the test never depends on (or touches)
+    /// the real settings file of the machine it runs on.
+    fn settings_with_keys(anthropic: &str, openai: &str) -> Settings {
+        Settings {
+            meetings_dir: std::path::PathBuf::from("meetings"),
+            minutes_model: String::new(),
+            minutes_timeout_secs: 900,
+            minutes_live: false,
+            minutes_engine: Engine::Cli,
+            openai_base_url: String::new(),
+            openai_model: String::new(),
+            live_model: String::new(),
+            live_interval_secs: 180,
+            live_timeout_secs: 240,
+            mic_device: String::new(),
+            mic_device_name: String::new(),
+            system_device: String::new(),
+            system_device_name: String::new(),
+            claude_cwd: std::path::PathBuf::from("claude-cwd"),
+            claude_path: std::path::PathBuf::from("claude"),
+            always_on_top: false,
+            max_screen_lines: 500,
+            diarize: true,
+            anthropic_api_key: anthropic.to_string(),
+            openai_compat_api_key: openai.to_string(),
+            source: None,
+        }
+    }
+
+    /// Environment variables are process-wide and tests run in parallel threads, so the
+    /// two tests that read or write the real key variables serialize on this lock.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn engine_key_reads_the_settings_value_of_the_right_engine() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let s = settings_with_keys("sk-ant-test", "sk-oai-test");
+        if std::env::var("ANTHROPIC_API_KEY").is_err() {
+            assert_eq!(engine_key(&Engine::Anthropic, &s), Some("sk-ant-test".to_string()));
+        }
+        if std::env::var("OPENAI_COMPAT_API_KEY").is_err() {
+            assert_eq!(engine_key(&Engine::OpenAi, &s), Some("sk-oai-test".to_string()));
+        }
+        // one engine never reads the other engine's key
+        let s = settings_with_keys("", "sk-oai-test");
+        if std::env::var("ANTHROPIC_API_KEY").is_err() {
+            assert_eq!(engine_key(&Engine::Anthropic, &s), None);
+        }
+        // Claude Code has no key at all
+        assert_eq!(engine_key(&Engine::Cli, &s), None);
+    }
+
+    #[test]
+    fn engine_key_prefers_the_environment_variable_over_the_settings_file() {
+        let _g = ENV_LOCK.lock().unwrap();
+        // whatever the machine had is restored afterwards, so a developer with a real key
+        // set keeps their environment untouched
+        let saved = std::env::var("ANTHROPIC_API_KEY").ok();
+        unsafe {
+            std::env::set_var("ANTHROPIC_API_KEY", "env-wins");
+        }
+        let s = settings_with_keys("file-key", "");
+        assert_eq!(engine_key(&Engine::Anthropic, &s), Some("env-wins".to_string()));
+        // a blank variable falls through to the settings file, and removing it does too
+        unsafe {
+            std::env::set_var("ANTHROPIC_API_KEY", "   ");
+        }
+        assert_eq!(engine_key(&Engine::Anthropic, &s), Some("file-key".to_string()));
+        unsafe {
+            std::env::remove_var("ANTHROPIC_API_KEY");
+        }
+        assert_eq!(engine_key(&Engine::Anthropic, &s), Some("file-key".to_string()));
+        unsafe {
+            match saved {
+                Some(v) => std::env::set_var("ANTHROPIC_API_KEY", v),
+                None => std::env::remove_var("ANTHROPIC_API_KEY"),
+            }
+        }
+    }
+
+    #[test]
+    fn write_keys_null_removes_the_key_and_keeps_the_rest() {
+        let root = test_dir("remove");
+        let path = root.join("meeting-notes.json");
+        write_keys(
+            &path,
+            &[
+                ("anthropic_api_key", serde_json::json!("sk-ant-x")),
+                ("minutes_engine", serde_json::json!("api")),
+            ],
+        )
+        .unwrap();
+        // saving with an empty field writes Null, which removes the key entirely
+        write_keys(&path, &[("anthropic_api_key", serde_json::Value::Null)]).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(v.get("anthropic_api_key").is_none());
+        assert_eq!(v["minutes_engine"], "api");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_keys_makes_the_file_owner_only_on_linux() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = test_dir("perms");
+        let path = root.join("meeting-notes.json");
+        write_keys(&path, &[("minutes_engine", serde_json::json!("api"))]).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // a permissive existing file is tightened on the next write too
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_keys(&path, &[("diarize", serde_json::json!(true))]).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
