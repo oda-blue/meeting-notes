@@ -18,8 +18,8 @@
 | 作り方 | 必要なもの | 料金 |
 | --- | --- | --- |
 | Claude Code（最初の設定） | インストールとログインを済ませた Claude Code | Pro / Max などのサブスクリプションで動き、従量課金はありません |
-| Anthropic API | 環境変数 `ANTHROPIC_API_KEY` | 使った分だけ課金されます |
-| OpenAI 互換 API（OpenAI・Gemini・OpenRouter・ローカルのサーバーなど） | 環境変数 `OPENAI_COMPAT_API_KEY` | 外部のサービスは使った分だけ課金されます |
+| Anthropic API | API キー（設定画面に入力するか、環境変数 `ANTHROPIC_API_KEY`） | 使った分だけ課金されます |
+| OpenAI 互換 API（OpenAI・Gemini・OpenRouter・ローカルのサーバーなど） | API キー（設定画面に入力するか、環境変数 `OPENAI_COMPAT_API_KEY`） | 外部のサービスは使った分だけ課金されます |
 
 議事録を作らず、文字起こしだけでも使えます。その場合は、AI の契約も API キーも要りません。
 
@@ -56,7 +56,7 @@
 
 ### 議事録を作る AI を選ぶ
 
-画面右上の「設定」で選びます。それぞれの作り方が今使えるかどうかも、この画面に出ます。API キーは画面では入力しません。環境変数に入れてから、アプリを起動し直してください。
+画面右上の「設定」で選びます。それぞれの作り方が今使えるかどうかも、この画面に出ます。API キーは設定画面の入力欄に入れます（この PC の設定ファイルに保存されます。目隠しの表示が既定で、空にして保存すると消えます）。環境変数に入れて使うこともでき、そちらが入っている時は環境変数が優先されます。
 
 ![設定の画面。Claude Code・Anthropic API・OpenAI 互換 API から選ぶ](docs/screenshots/settings.png)
 
