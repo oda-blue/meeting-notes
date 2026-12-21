@@ -615,6 +615,65 @@ mod tests {
         assert_eq!(sent["messages"][0]["content"], "入力です");
     }
 
+    /// The whole chain a stored key travels: settings file value -> engine_key ->
+    /// openai_key -> the authorization header of the actual HTTP request.
+    /// The environment variable must be empty for the settings value to win, so a
+    /// machine that really has it set is carefully restored afterwards.
+    #[test]
+    fn openai_call_sends_the_settings_file_key_when_the_env_is_empty() {
+        let saved = std::env::var("OPENAI_COMPAT_API_KEY").ok();
+        unsafe {
+            std::env::remove_var("OPENAI_COMPAT_API_KEY");
+        }
+        let (url, srv) = serve_once(200, r#"{"choices":[{"message":{"role":"assistant","content":"議事録です"}}]}"#);
+        let base = url.trim_end_matches("/v1/endpoint").to_string();
+        let mut s = Settings {
+            meetings_dir: std::path::PathBuf::from("meetings"),
+            minutes_model: String::new(),
+            minutes_timeout_secs: 900,
+            minutes_live: false,
+            minutes_engine: Engine::OpenAi,
+            openai_base_url: format!("{base}/v1"),
+            openai_model: "gpt-x".to_string(),
+            live_model: String::new(),
+            live_interval_secs: 180,
+            live_timeout_secs: 240,
+            mic_device: String::new(),
+            mic_device_name: String::new(),
+            system_device: String::new(),
+            system_device_name: String::new(),
+            claude_cwd: std::path::PathBuf::from("claude-cwd"),
+            claude_path: std::path::PathBuf::from("claude"),
+            always_on_top: false,
+            max_screen_lines: 500,
+            diarize: true,
+            anthropic_api_key: String::new(),
+            openai_compat_api_key: "sk-from-settings-file".to_string(),
+            source: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let out = call(&s, "", "SYS", "入力です", 30, &cancel).unwrap();
+        assert_eq!(out, "議事録です");
+        let (head, _body) = srv.join().unwrap();
+        assert!(head.to_lowercase().contains("authorization: bearer sk-from-settings-file"), "{head}");
+        // the env wins again once set: point the same settings at the mock but
+        // put a different key into the environment
+        unsafe {
+            std::env::set_var("OPENAI_COMPAT_API_KEY", "sk-from-env");
+        }
+        let (url2, srv2) = serve_once(200, r#"{"choices":[{"message":{"content":"ok"}}]}"#);
+        s.openai_base_url = format!("{}/v1", url2.trim_end_matches("/v1/endpoint"));
+        call(&s, "", "SYS", "入力です", 30, &cancel).unwrap();
+        let (head2, _b2) = srv2.join().unwrap();
+        assert!(head2.to_lowercase().contains("authorization: bearer sk-from-env"), "{head2}");
+        unsafe {
+            match saved {
+                Some(v) => std::env::set_var("OPENAI_COMPAT_API_KEY", v),
+                None => std::env::remove_var("OPENAI_COMPAT_API_KEY"),
+            }
+        }
+    }
+
     #[test]
     fn openai_roundtrip_sends_bearer_and_parses_reply() {
         let (url, srv) = serve_once(200, r#"{"choices":[{"message":{"role":"assistant","content":"議事録です"}}]}"#);
