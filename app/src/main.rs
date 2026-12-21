@@ -209,7 +209,7 @@ enum Cmd {
         #[arg(long)]
         timeout: Option<u64>,
         /// Minutes engine: cli = `claude -p` (subscription login, default), api/anthropic = Anthropic API
-        /// (needs ANTHROPIC_API_KEY), openai = OpenAI-compatible endpoint (needs OPENAI_COMPAT_API_KEY)
+        /// (key: settings file or ANTHROPIC_API_KEY), openai = OpenAI-compatible endpoint (key: settings file or OPENAI_COMPAT_API_KEY)
         #[arg(long, value_parser = ["cli", "api", "anthropic", "openai"])]
         engine: Option<String>,
     },

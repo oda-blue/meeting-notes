@@ -120,6 +120,8 @@ struct App {
     conf_draft: Option<MinutesConf>,
     /// why the settings could not be saved (shown inside the window)
     conf_err: Option<String>,
+    /// true while the user asks to see the typed API key (default is masked dots)
+    conf_show_key: bool,
     /// the OpenAI-endpoint preset last picked on the settings page (screen state only, never saved)
     conf_preset: Option<&'static str>,
     /// `claude --version` probe for the settings page (`claude_found` = None while the check
@@ -468,6 +470,7 @@ impl App {
             settings_open: false,
             conf_draft: None,
             conf_err: None,
+            conf_show_key: false,
             conf_preset: None,
             claude_probe_rx: None,
             claude_found: None,
@@ -1123,9 +1126,11 @@ impl App {
             Engine::Anthropic | Engine::OpenAi => {
                 let var = engine.key_env().unwrap_or("");
                 if crate::settings::api_key_set(var) {
-                    (format!("環境変数 {var} が入っています"), OK_DOT)
+                    (format!("環境変数 {var} が入っています（設定ファイルより優先されます）"), OK_DOT)
+                } else if crate::settings::engine_key(&engine, &self.o.settings).is_some() {
+                    ("設定ファイルに API キーが入っています".to_string(), OK_DOT)
                 } else {
-                    (format!("環境変数 {var} が入っていません"), WARN_TXT)
+                    ("API キーが入っていません。下の欄に入れるか、環境変数に入れてください".to_string(), WARN_TXT)
                 }
             }
         }
@@ -1146,12 +1151,22 @@ impl App {
             // screenshot runs must not touch the real settings file
             Ok(PathBuf::new())
         } else {
+            // Null removes the key from the file: an empty key field erases a stored key
+            let key_or_remove = |k: &str| {
+                if k.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!(k)
+                }
+            };
             self.o.settings.save_keys(&[
                 ("minutes_engine", serde_json::json!(draft.engine.name())),
                 ("minutes_model", serde_json::json!(draft.minutes_model)),
                 ("live_model", serde_json::json!(draft.live_model)),
                 ("openai_base_url", serde_json::json!(draft.openai_base_url)),
                 ("openai_model", serde_json::json!(draft.openai_model)),
+                ("anthropic_api_key", key_or_remove(&draft.anthropic_api_key)),
+                ("openai_compat_api_key", key_or_remove(&draft.openai_compat_api_key)),
             ])
         };
         let path = match saved {
@@ -1173,10 +1188,8 @@ impl App {
         } else {
             self.note(format!("設定を保存しました（{}）", path.display()));
         }
-        if let Some(var) = draft.engine.key_env() {
-            if !crate::settings::api_key_set(var) {
-                self.note(format!("この作り方には環境変数 {var} が必要です"));
-            }
+        if draft.engine.key_env().is_some() && crate::settings::engine_key(&draft.engine, &self.o.settings).is_none() {
+            self.note("この作り方には API キーが必要です。設定画面に入れるか、環境変数に入れてください".to_string());
         }
     }
 
@@ -1285,6 +1298,11 @@ impl App {
                     .push(Self::conf_field(ui, "最終議事録（清書）のモデル", &mut draft.minutes_model, crate::settings::DEFAULT_MINUTES_MODEL));
                 self.conf_field_rects
                     .push(Self::conf_field(ui, "会議中の途中版のモデル", &mut draft.live_model, crate::settings::DEFAULT_LIVE_MODEL));
+                if draft.engine == Engine::Anthropic {
+                    ui.add_space(8.0);
+                    ui.label(bold("API キー", 13.0));
+                    self.conf_field_rects.push(Self::conf_key_field(ui, "Anthropic の API キー", &mut draft.anthropic_api_key, "sk-ant-...", &mut self.conf_show_key));
+                }
             }
             Engine::OpenAi => {
                 ui.add_space(8.0);
@@ -1312,14 +1330,17 @@ impl App {
                     .unwrap_or("gpt-4o-mini");
                 self.conf_field_rects.push(Self::conf_field(ui, "モデル", &mut draft.openai_model, model_hint));
                 ui.label(RichText::new("使うサービスのモデル名をそのまま書きます").size(11.5).color(WEAK));
+                ui.add_space(8.0);
+                ui.label(bold("API キー", 13.0));
+                self.conf_field_rects.push(Self::conf_key_field(ui, "OpenAI 互換 API のキー", &mut draft.openai_compat_api_key, "sk-...", &mut self.conf_show_key));
             }
         }
 
         let key_note = match draft.engine {
             Engine::Cli => None,
-            Engine::Anthropic => Some("API キーは環境変数 ANTHROPIC_API_KEY に入れてください。この画面と設定ファイルには保存しません。"),
+            Engine::Anthropic => Some("キーはこの PC の設定ファイルに保存されます。環境変数 ANTHROPIC_API_KEY が入っている時は、そちらが優先されます。空にして保存するとキーは消えます。"),
             Engine::OpenAi => {
-                Some("API キーは環境変数 OPENAI_COMPAT_API_KEY に入れてください。この画面と設定ファイルには保存しません。認証の要らないローカルサーバーなら任意の値で動きます。")
+                Some("キーはこの PC の設定ファイルに保存されます。環境変数 OPENAI_COMPAT_API_KEY が入っている時は、そちらが優先されます。空にして保存するとキーは消えます。認証の要らないローカルサーバーなら任意の値で動きます。")
             }
         };
         if let Some(note) = key_note {
@@ -1457,6 +1478,44 @@ impl App {
             p.galley(egui::pos2(tx, y), g, c);
         }
         resp.clicked() && !selected
+    }
+
+    /// The API key field: same look as `conf_field`, but the value is masked with dots
+    /// unless the user has pressed 「見る」 — a one-shot peek, not a saved preference.
+    /// Returns the field's rect (the ring shows focus like the plain fields).
+    fn conf_key_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, show: &mut bool) -> Rect {
+        ui.add_space(3.0);
+        ui.label(RichText::new(label).size(12.5));
+        let mut rect = Rect::NOTHING;
+        egui::Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1.0, LINE))
+            .corner_radius(6.0)
+            .inner_margin(Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let w = (ui.available_width() - 54.0).max(80.0);
+                    let r = ui.add(
+                        egui::TextEdit::singleline(value)
+                            .password(!*show)
+                            .desired_width(w)
+                            .font(FontId::new(13.0, FontFamily::Monospace))
+                            .hint_text(RichText::new(hint).font(FontId::new(13.0, FontFamily::Monospace)).color(GHOST))
+                            .frame(egui::Frame::new()),
+                    );
+                    rect = r.rect;
+                    if r.has_focus() {
+                        ui.painter()
+                            .rect_stroke(r.rect, 6.0, Stroke::new(1.5, ACTION), egui::StrokeKind::Outside);
+                    }
+                    let eye = if *show { "隠す" } else { "見る" };
+                    if small_btn(ui, eye, false, "キーを一時的に見えるようにします。もう一度押すと隠れます") {
+                        *show = !*show;
+                    }
+                });
+            });
+        rect
     }
 
     /// One labelled text field; the example sits inside it as ghost text (`hint_text`), so it

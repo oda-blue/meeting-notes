@@ -6,11 +6,12 @@
 //!   file, in a neutral cwd. ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN are removed from the
 //!   child's environment so that the logged-in subscription is used and never an API key
 //!   (no pay-per-use billing).
-//! - `api`: Anthropic Messages API (pay-per-use). The key comes only from the
-//!   ANTHROPIC_API_KEY environment variable — never from files, never into args or logs.
+//! - `api`: Anthropic Messages API (pay-per-use). The key comes from the
+//!   ANTHROPIC_API_KEY environment variable, or — when that is empty — from the settings
+//!   file (typed into the settings window). It never goes into args or logs.
 //! - `openai`: an OpenAI-compatible Chat Completions endpoint (pay-per-use; covers OpenAI,
-//!   Gemini, OpenRouter, local servers). The key comes only from the OPENAI_COMPAT_API_KEY
-//!   environment variable; endpoint and model are `openai_base_url` / `openai_model`.
+//!   Gemini, OpenRouter, local servers). Same key precedence (OPENAI_COMPAT_API_KEY, then
+//!   the settings file); endpoint and model are `openai_base_url` / `openai_model`.
 
 use crate::settings::{Engine, Settings};
 use anyhow::{bail, Context, Result};
@@ -156,7 +157,7 @@ pub fn call_claude(s: &Settings, model: &str, prompt: &str, input: &str, timeout
 pub fn call(s: &Settings, model: &str, prompt: &str, input: &str, timeout_secs: u64, cancel: &AtomicBool) -> Result<String> {
     match s.minutes_engine {
         Engine::Cli => call_claude(s, model, prompt, input, timeout_secs, cancel),
-        Engine::Anthropic => call_anthropic(model, prompt, input, timeout_secs, cancel),
+        Engine::Anthropic => call_anthropic(s, model, prompt, input, timeout_secs, cancel),
         Engine::OpenAi => call_openai(s, prompt, input, timeout_secs, cancel),
     }
 }
@@ -291,21 +292,19 @@ fn http_error_message(status: u16, body: &str, svc: &str, secret: &str) -> Strin
 
 // ---- Anthropic Messages API (`api`) ----
 
-/// The key is read from the environment at call time only; it is never stored.
-fn anthropic_key() -> Result<String> {
-    let key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
-    let key = key.trim();
-    if key.is_empty() {
-        bail!(
-            "環境変数 ANTHROPIC_API_KEY が設定されていません。Anthropic の API キーを環境変数に入れてからもう一度試してください\
-            （キーは設定ファイルには書きません）。課金を使わない場合は、議事録の作り方を Claude Code に戻してください"
-        );
-    }
-    Ok(key.to_string())
+/// The key is read at call time only: the environment variable wins, then the value
+/// stored in the settings file. It is never written into args or logs.
+fn anthropic_key(s: &Settings) -> Result<String> {
+    crate::settings::engine_key(&Engine::Anthropic, s).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Anthropic の API キーがありません。設定画面にキーを入れるか、環境変数 ANTHROPIC_API_KEY に入れてからもう一度試してください\
+            （環境変数が入っている時はそちらが優先されます）。課金を使わない場合は、議事録の作り方を Claude Code に戻してください"
+        )
+    })
 }
 
-fn call_anthropic(model: &str, prompt: &str, input: &str, timeout_secs: u64, cancel: &AtomicBool) -> Result<String> {
-    let key = anthropic_key()?;
+fn call_anthropic(s: &Settings, model: &str, prompt: &str, input: &str, timeout_secs: u64, cancel: &AtomicBool) -> Result<String> {
+    let key = anthropic_key(s)?;
     call_anthropic_url(ANTHROPIC_URL, &key, model, prompt, input, timeout_secs, cancel)
 }
 
@@ -357,21 +356,19 @@ fn anthropic_extract_text(v: &serde_json::Value) -> Result<String> {
 
 // ---- OpenAI-compatible Chat Completions (`openai`) ----
 
-/// The key is read from the environment at call time only; it is never stored.
-fn openai_key() -> Result<String> {
-    let key = std::env::var("OPENAI_COMPAT_API_KEY").unwrap_or_default();
-    let key = key.trim();
-    if key.is_empty() {
-        bail!(
-            "環境変数 OPENAI_COMPAT_API_KEY が設定されていません。使うサービス（OpenAI・Gemini・OpenRouter など）の API キーを環境変数に入れてからもう一度試してください\
-            （キーは設定ファイルには書きません。認証の要らないローカルサーバーなら、任意の値で構いません）"
-        );
-    }
-    Ok(key.to_string())
+/// The key is read at call time only: the environment variable wins, then the value
+/// stored in the settings file. It is never written into args or logs.
+fn openai_key(s: &Settings) -> Result<String> {
+    crate::settings::engine_key(&Engine::OpenAi, s).ok_or_else(|| {
+        anyhow::anyhow!(
+            "OpenAI 互換 API のキーがありません。設定画面にキーを入れるか、環境変数 OPENAI_COMPAT_API_KEY に入れてからもう一度試してください\
+            （認証の要らないローカルサーバーなら、任意の値で構いません）"
+        )
+    })
 }
 
 fn call_openai(s: &Settings, prompt: &str, input: &str, timeout_secs: u64, cancel: &AtomicBool) -> Result<String> {
-    let key = openai_key()?;
+    let key = openai_key(s)?;
     let model = s.openai_model.trim();
     if model.is_empty() {
         bail!(
@@ -616,6 +613,65 @@ mod tests {
         assert_eq!(sent["system"], "SYS");
         assert_eq!(sent["messages"][0]["role"], "user");
         assert_eq!(sent["messages"][0]["content"], "入力です");
+    }
+
+    /// The whole chain a stored key travels: settings file value -> engine_key ->
+    /// openai_key -> the authorization header of the actual HTTP request.
+    /// The environment variable must be empty for the settings value to win, so a
+    /// machine that really has it set is carefully restored afterwards.
+    #[test]
+    fn openai_call_sends_the_settings_file_key_when_the_env_is_empty() {
+        let saved = std::env::var("OPENAI_COMPAT_API_KEY").ok();
+        unsafe {
+            std::env::remove_var("OPENAI_COMPAT_API_KEY");
+        }
+        let (url, srv) = serve_once(200, r#"{"choices":[{"message":{"role":"assistant","content":"議事録です"}}]}"#);
+        let base = url.trim_end_matches("/v1/endpoint").to_string();
+        let mut s = Settings {
+            meetings_dir: std::path::PathBuf::from("meetings"),
+            minutes_model: String::new(),
+            minutes_timeout_secs: 900,
+            minutes_live: false,
+            minutes_engine: Engine::OpenAi,
+            openai_base_url: format!("{base}/v1"),
+            openai_model: "gpt-x".to_string(),
+            live_model: String::new(),
+            live_interval_secs: 180,
+            live_timeout_secs: 240,
+            mic_device: String::new(),
+            mic_device_name: String::new(),
+            system_device: String::new(),
+            system_device_name: String::new(),
+            claude_cwd: std::path::PathBuf::from("claude-cwd"),
+            claude_path: std::path::PathBuf::from("claude"),
+            always_on_top: false,
+            max_screen_lines: 500,
+            diarize: true,
+            anthropic_api_key: String::new(),
+            openai_compat_api_key: "sk-from-settings-file".to_string(),
+            source: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let out = call(&s, "", "SYS", "入力です", 30, &cancel).unwrap();
+        assert_eq!(out, "議事録です");
+        let (head, _body) = srv.join().unwrap();
+        assert!(head.to_lowercase().contains("authorization: bearer sk-from-settings-file"), "{head}");
+        // the env wins again once set: point the same settings at the mock but
+        // put a different key into the environment
+        unsafe {
+            std::env::set_var("OPENAI_COMPAT_API_KEY", "sk-from-env");
+        }
+        let (url2, srv2) = serve_once(200, r#"{"choices":[{"message":{"content":"ok"}}]}"#);
+        s.openai_base_url = format!("{}/v1", url2.trim_end_matches("/v1/endpoint"));
+        call(&s, "", "SYS", "入力です", 30, &cancel).unwrap();
+        let (head2, _b2) = srv2.join().unwrap();
+        assert!(head2.to_lowercase().contains("authorization: bearer sk-from-env"), "{head2}");
+        unsafe {
+            match saved {
+                Some(v) => std::env::set_var("OPENAI_COMPAT_API_KEY", v),
+                None => std::env::remove_var("OPENAI_COMPAT_API_KEY"),
+            }
+        }
     }
 
     #[test]
