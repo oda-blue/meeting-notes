@@ -19,6 +19,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, Ui,
 };
 use std::collections::{HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
@@ -31,6 +32,26 @@ const EV_CAP: usize = 256;
 const NO_AUDIO_SECS: u64 = 10;
 /// Seconds of unread audio at which "transcription is behind" is shown.
 const LAG_WARN_SECS: f64 = 20.0;
+
+/// OpenAI-compatible endpoint presets (label, base URL, example model for the field hint).
+const OPENAI_PRESETS: [(&str, &str, &str); 3] = [
+    ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+    ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    ("OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5"),
+];
+
+fn openai_preset_model_for_base(base: &str) -> Option<&'static str> {
+    let base = base.trim().trim_end_matches('/');
+    OPENAI_PRESETS.iter().find(|(_, url, _)| url.trim_end_matches('/') == base).map(|(_, _, model)| *model)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum OpenAiModelListState {
+    Idle,
+    Loading,
+    Ready(usize),
+    Failed(String),
+}
 
 
 pub struct GuiOpts {
@@ -57,6 +78,8 @@ pub struct GuiOpts {
     pub scene_dir: Option<PathBuf>,
     /// Test: open the settings window at start (for screenshots).
     pub open_settings: bool,
+    /// Test: keep the OpenAI-compatible model list popup open (for screenshots).
+    pub openai_list_open: bool,
     /// Test: start the CUDA pack download as soon as the settings window opens.
     pub selftest_cuda_download: bool,
 }
@@ -124,6 +147,12 @@ struct App {
     conf_show_key: bool,
     /// the OpenAI-endpoint preset last picked on the settings page (screen state only, never saved)
     conf_preset: Option<&'static str>,
+    openai_model_list_rx: Option<Receiver<(u64, Result<Vec<String>, String>)>>,
+    openai_model_list_state: OpenAiModelListState,
+    openai_model_list_items: Vec<String>,
+    openai_model_list_input_fp: Option<u64>,
+    openai_model_list_pending: Option<(u64, Instant)>,
+    openai_model_list_size_pass: bool,
     /// `claude --version` probe for the settings page (`claude_found` = None while the check
     /// still runs). Re-done at startup and every time the settings page opens.
     claude_probe_rx: Option<Receiver<bool>>,
@@ -458,6 +487,12 @@ impl App {
             conf_err: None,
             conf_show_key: false,
             conf_preset: None,
+            openai_model_list_rx: None,
+            openai_model_list_state: OpenAiModelListState::Idle,
+            openai_model_list_items: Vec::new(),
+            openai_model_list_input_fp: None,
+            openai_model_list_pending: None,
+            openai_model_list_size_pass: false,
             claude_probe_rx: None,
             claude_found: None,
             cuda_probe_rx: None,
@@ -1046,13 +1081,109 @@ impl App {
     /// Opens the settings page: a draft is made from the current values, editing it
     /// changes nothing until 「保存」.
     fn open_settings(&mut self, ctx: &egui::Context) {
-        self.conf_draft = Some(MinutesConf::from_settings(&self.o.settings));
+        let mut draft = MinutesConf::from_settings(&self.o.settings);
+        if draft.engine == Engine::OpenAi && draft.openai_model.trim().is_empty() {
+            draft.openai_model = openai_preset_model_for_base(&draft.openai_base_url).unwrap_or("gpt-4o-mini").to_string();
+        }
+        self.conf_draft = Some(draft);
         self.conf_err = None;
         self.conf_preset = None;
         self.dev_dd = None;
         self.settings_open = true;
         self.refresh_claude_probe(ctx);
         self.refresh_cuda_probe(ctx);
+    }
+
+    fn openai_model_list_identity(&self) -> Option<(u64, String, String)> {
+        let draft = self.conf_draft.as_ref()?;
+        if draft.engine != Engine::OpenAi {
+            return None;
+        }
+        let base = draft.openai_base_url.trim().trim_end_matches('/').to_string();
+        if base.is_empty() || !(base.starts_with("https://") || base.starts_with("http://")) {
+            return None;
+        }
+        let env = std::env::var("OPENAI_COMPAT_API_KEY").ok();
+        let key = crate::settings::pick_key(env.as_deref(), &draft.openai_compat_api_key)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        base.hash(&mut h);
+        key.hash(&mut h);
+        Some((h.finish(), base, key))
+    }
+
+    fn start_openai_model_list_fetch(&mut self, ctx: &egui::Context, fp: u64, base: String, key: String) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.openai_model_list_rx = Some(rx);
+        self.openai_model_list_items.clear();
+        self.openai_model_list_state = OpenAiModelListState::Loading;
+        self.openai_model_list_size_pass = true;
+        let c2 = ctx.clone();
+        thread::spawn(move || {
+            let result = crate::minutes::fetch_openai_models(&base, &key, 8).map_err(|e| format!("{e:#}"));
+            let _ = tx.send((fp, result));
+            c2.request_repaint();
+        });
+    }
+
+    fn pump_openai_model_list(&mut self, ctx: &egui::Context) {
+        let identity = self.openai_model_list_identity();
+        let input_fp = identity.as_ref().map(|(fp, _, _)| *fp);
+        if input_fp != self.openai_model_list_input_fp {
+            self.openai_model_list_input_fp = input_fp;
+            self.openai_model_list_pending = input_fp.map(|fp| (fp, Instant::now()));
+            self.openai_model_list_rx = None;
+            self.openai_model_list_items.clear();
+            self.openai_model_list_state = OpenAiModelListState::Idle;
+            self.openai_model_list_size_pass = true;
+        }
+
+        if let Some((fp, since)) = self.openai_model_list_pending {
+            if Some(fp) == input_fp {
+                if since.elapsed() >= Duration::from_millis(800) {
+                    self.openai_model_list_pending = None;
+                    if let Some((cur_fp, base, key)) = identity.clone() {
+                        if cur_fp == fp {
+                            self.start_openai_model_list_fetch(ctx, fp, base, key);
+                        }
+                    }
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+            } else {
+                self.openai_model_list_pending = None;
+            }
+        }
+
+        let mut received = None;
+        let mut disconnected = false;
+        if let Some(rx) = &self.openai_model_list_rx {
+            match rx.try_recv() {
+                Ok(v) => received = Some(v),
+                Err(TryRecvError::Disconnected) => disconnected = true,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((fp, result)) = received {
+            self.openai_model_list_rx = None;
+            if Some(fp) == self.openai_model_list_input_fp {
+                match result {
+                    Ok(models) => {
+                        self.openai_model_list_state = OpenAiModelListState::Ready(models.len());
+                        self.openai_model_list_items = models;
+                    }
+                    Err(e) => {
+                        self.openai_model_list_items.clear();
+                        self.openai_model_list_state = OpenAiModelListState::Failed(e);
+                    }
+                }
+                self.openai_model_list_size_pass = true;
+            }
+        } else if disconnected {
+            self.openai_model_list_rx = None;
+            if self.openai_model_list_state == OpenAiModelListState::Loading {
+                self.openai_model_list_state = OpenAiModelListState::Failed("モデル一覧の読み込みが途中で止まりました".to_string());
+            }
+        }
     }
 
     /// Checks on a helper thread whether this PC has an NVIDIA GPU and whether the CUDA
@@ -1263,6 +1394,9 @@ impl App {
             let status = if draft.engine == engine { None } else { Some(self.engine_status(engine)) };
             if Self::engine_card(ui, draft.engine == engine, name, desc, status.as_ref().map(|(t, c)| (t.as_str(), *c))) {
                 draft.engine = engine;
+                if engine == Engine::OpenAi && draft.openai_model.trim().is_empty() {
+                    draft.openai_model = openai_preset_model_for_base(&draft.openai_base_url).unwrap_or("gpt-4o-mini").to_string();
+                }
             }
             ui.add_space(2.0);
         }
@@ -1270,12 +1404,6 @@ impl App {
         let (msg, col) = self.engine_status(draft.engine);
         text_label(ui, &msg, 12.5, col, false);
 
-        /// OpenAI-compatible endpoint presets (label, base URL, example model for the field hint).
-        const PRESETS: [(&str, &str, &str); 3] = [
-            ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-            ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
-            ("OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5"),
-        ];
         match draft.engine {
             Engine::Cli | Engine::Anthropic => {
                 ui.add_space(8.0);
@@ -1295,9 +1423,14 @@ impl App {
                 ui.label(bold("接続先", 13.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    for (name, url, _) in PRESETS {
+                    for (name, url, model) in OPENAI_PRESETS {
                         if small_btn(ui, name, self.conf_preset == Some(name), &format!("base URL に {url} を入れます")) {
+                            let replace_model = draft.openai_model.trim().is_empty()
+                                || OPENAI_PRESETS.iter().any(|(_, _, preset_model)| *preset_model == draft.openai_model.trim());
                             draft.openai_base_url = url.to_string();
+                            if replace_model {
+                                draft.openai_model = model.to_string();
+                            }
                             self.conf_preset = Some(name);
                         }
                     }
@@ -1309,13 +1442,35 @@ impl App {
                     ui.add_space(2.0);
                     text_label(ui, "注意: この base URL は http:// の外部サーバーです。通信が暗号化されないため API キーが第三者に見える危険があります。ローカルのサーバー以外では https:// にしてください", 12.0, WARN_TXT, false);
                 }
-                let model_hint = PRESETS
+                let model_hint = OPENAI_PRESETS
                     .iter()
                     .find(|(n, _, _)| self.conf_preset == Some(*n))
                     .map(|(_, _, m)| *m)
+                    .or_else(|| openai_preset_model_for_base(&draft.openai_base_url))
                     .unwrap_or("gpt-4o-mini");
-                self.conf_field_rects.push(Self::conf_field(ui, "モデル", &mut draft.openai_model, model_hint));
-                ui.label(RichText::new("使うサービスのモデル名をそのまま書きます").size(11.5).color(WEAK));
+                let size_pass = self.openai_model_list_size_pass;
+                if size_pass {
+                    self.openai_model_list_size_pass = false;
+                    ui.ctx().request_repaint();
+                }
+                let model_rect = Self::conf_model_field(
+                    ui,
+                    "モデル",
+                    &mut draft.openai_model,
+                    model_hint,
+                    &self.openai_model_list_items,
+                    &self.openai_model_list_state,
+                    self.o.openai_list_open,
+                    size_pass,
+                );
+                self.conf_field_rects.push(model_rect);
+                let list_note = match &self.openai_model_list_state {
+                    OpenAiModelListState::Idle => "API キーと接続先がそろうとモデル一覧を読み込みます。一覧に無い名前も手入力できます".to_string(),
+                    OpenAiModelListState::Loading => "モデル一覧を読み込んでいます…".to_string(),
+                    OpenAiModelListState::Ready(n) => format!("API から {n} 件のモデルを読み込みました。一覧に無い名前も手入力できます"),
+                    OpenAiModelListState::Failed(e) => format!("モデル一覧を取れませんでした。手入力はそのまま使えます（{e}）"),
+                };
+                text_label(ui, &list_note, 11.5, WEAK, false);
                 ui.add_space(8.0);
                 ui.label(bold("API キー", 13.0));
                 self.conf_field_rects.push(Self::conf_key_field(ui, "OpenAI 互換 API のキー", &mut draft.openai_compat_api_key, "sk-...", &mut self.conf_show_key));
@@ -1498,6 +1653,71 @@ impl App {
                 });
             });
         rect
+    }
+
+    fn conf_model_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, models: &[String], state: &OpenAiModelListState, force_open: bool, size_pass: bool) -> Rect {
+        ui.add_space(3.0);
+        ui.label(RichText::new(label).size(12.5));
+        let out = egui::Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1.0, LINE))
+            .corner_radius(6.0)
+            .inner_margin(Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let edit_width = (width - 36.0).max(120.0);
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(value)
+                            .desired_width(edit_width)
+                            .font(FontId::new(13.0, FontFamily::Monospace))
+                            .hint_text(RichText::new(hint).font(FontId::new(13.0, FontFamily::Monospace)).color(GHOST))
+                            .frame(egui::Frame::new()),
+                    );
+                    let button = ui.add(
+                        egui::Button::new(RichText::new("▾").font(FontId::new(13.0, FontFamily::Proportional)))
+                            .min_size(egui::vec2(28.0, edit.rect.height())),
+                    );
+                    let popup = egui::Popup::menu(&button).width(width).sizing_pass(size_pass);
+                    let popup = if force_open { popup.open(true) } else { popup };
+                    popup.show(|ui| {
+                        ui.set_width((width - 10.0).max(160.0));
+                        if models.is_empty() {
+                            let empty = match state {
+                                OpenAiModelListState::Loading => "モデル一覧を読み込んでいます…",
+                                OpenAiModelListState::Failed(_) => "モデル一覧を取れませんでした",
+                                OpenAiModelListState::Ready(_) => "モデル一覧は空でした",
+                                OpenAiModelListState::Idle => "API キーを入れるとモデル一覧を読み込みます",
+                            };
+                            ui.label(RichText::new(empty).size(12.5).color(WEAK));
+                        } else {
+                            let mut list_hash = std::collections::hash_map::DefaultHasher::new();
+                            for model in models {
+                                model.hash(&mut list_hash);
+                            }
+                            egui::ScrollArea::vertical()
+                                .id_salt(("openai_model_list", list_hash.finish()))
+                                .min_scrolled_height(150.0)
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    for model in models {
+                                        if ui.selectable_label(value.trim() == model, model.as_str()).clicked() {
+                                            *value = model.clone();
+                                        }
+                                    }
+                                });
+                        }
+                    });
+                    edit
+                })
+                .inner
+            });
+        if out.inner.has_focus() {
+            ui.painter()
+                .rect_stroke(out.response.rect, 6.0, Stroke::new(1.5, ACTION), egui::StrokeKind::Outside);
+        }
+        out.response.rect
     }
 
     /// One labelled text field; the example sits inside it as ghost text (`hint_text`), so it
@@ -1916,6 +2136,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pump(&ctx);
+        self.pump_openai_model_list(&ctx);
 
         // the background `claude --version` probe may have answered (settings page)
         let probe = self.claude_probe_rx.as_ref().map(|rx| rx.try_recv());

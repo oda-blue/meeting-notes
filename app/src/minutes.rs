@@ -174,7 +174,10 @@ const MAX_TOKENS: u64 = 16384;
 
 /// One agent per call: Windows Schannel, response bodies read as text even on errors.
 fn http_agent(timeout_secs: u64) -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
     ureq::Agent::config_builder()
         .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
@@ -367,6 +370,193 @@ fn openai_key(s: &Settings) -> Result<String> {
     })
 }
 
+pub fn fetch_openai_models(base_url: &str, key: &str, timeout_secs: u64) -> Result<Vec<String>> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        bail!("OpenAI 互換の base URL が空です");
+    }
+    if !(base.starts_with("https://") || base.starts_with("http://")) {
+        bail!("OpenAI 互換の base URL は https:// か http:// で始めてください");
+    }
+    // Gemini: the native API tells what each model can do (`supportedGenerationMethods`),
+    // so it is the only way to list text-generation models for sure. When it cannot be
+    // reached, the OpenAI-compatible list plus the name-based filter is the fallback.
+    if openai_base_is_gemini(base) {
+        if let Ok(models) = fetch_gemini_native_models(base, key, timeout_secs) {
+            if !models.is_empty() {
+                return Ok(models);
+            }
+        }
+    }
+    let models = fetch_openai_models_url(&format!("{base}/models"), key, timeout_secs)?;
+    let models = openai_normalize_model_ids_for_endpoint(base, models);
+    let models = models.into_iter().filter(|m| !model_id_is_dedicated_non_text(m)).collect::<Vec<_>>();
+    if models.is_empty() {
+        bail!("OpenAI 互換 API のモデル一覧に文章を作れるモデルがありませんでした");
+    }
+    Ok(models)
+}
+
+/// Names of dedicated non-text models: embedding, image generation, speech
+/// generation/transcription. The OpenAI-compatible `/models` carries no capability
+/// information, so the name is the only signal there. Matches are substrings of the
+/// lowercase id. `audio` also drops genuinely bidirectional voice models; on Gemini
+/// those are already excluded by the capability check, and elsewhere they are not
+/// minutes material either. It can hide a borderline general model such as
+/// `gpt-4o-audio-preview` — accepted, the text field still allows typing it.
+fn model_id_is_dedicated_non_text(id: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        "embed", "tts", "image", "imagen", "nano-banana", "lyria", "veo", "audio", "transcribe", "whisper", "dall-e", "moderation", "speech",
+    ];
+    let lower = id.to_ascii_lowercase();
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+/// The native Gemini models endpoint for an OpenAI-compatible base URL.
+/// `https://generativelanguage.googleapis.com/v1beta/openai` -> `.../v1beta/models`.
+fn gemini_native_models_url_base(base: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    let stem = b.strip_suffix("/openai").unwrap_or(b);
+    if stem.matches('/').count() <= 2 {
+        // scheme://host with no path: use the native default version path
+        format!("{stem}/v1beta")
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Text-generation models from the native Gemini API, names without the `models/`
+/// prefix, filtered to `supportedGenerationMethods` containing `generateContent`.
+/// Paginates with `pageToken` (bounded, defensive). The key goes in the
+/// `x-goog-api-key` header to the same host the user configured — nowhere else.
+fn fetch_gemini_native_models(base: &str, key: &str, timeout_secs: u64) -> Result<Vec<String>> {
+    const SVC: &str = "Gemini API";
+    let root = gemini_native_models_url_base(base);
+    let agent = http_agent(timeout_secs);
+    let mut out: Vec<String> = Vec::new();
+    let mut token = String::new();
+    for _page in 0..10 {
+        let mut url = format!("{root}/models?pageSize=200");
+        if !token.is_empty() {
+            url.push_str("&pageToken=");
+            url.push_str(&percent_encode_query(&token));
+        }
+        let mut res = agent
+            .get(&url)
+            .header("x-goog-api-key", key)
+            .call()
+            .map_err(|e| transport_error(e, timeout_secs, SVC, key))?;
+        let status = res.status().as_u16();
+        let text = res
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| anyhow::anyhow!("{SVC} の応答を読めませんでした（ネットワークを確かめてください）: {}", redact(&e.to_string(), key)))?;
+        if !(200..300).contains(&status) {
+            bail!("{}", http_error_message(status, &text, SVC, key));
+        }
+        let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{SVC} のモデル一覧が JSON として読めませんでした"))?;
+        for (name, methods) in gemini_extract_models(&v) {
+            if methods.iter().any(|m| m == "generateContent") && !model_id_is_dedicated_non_text(&name) && !out.iter().any(|seen| seen == &name) {
+                out.push(name);
+            }
+        }
+        match v["nextPageToken"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => token = t.to_string(),
+            None => break,
+        }
+    }
+    if out.is_empty() {
+        bail!("{SVC} のモデル一覧に文章を作れるモデルがありませんでした");
+    }
+    Ok(out)
+}
+
+/// `name` (with the `models/` prefix stripped) and `supportedGenerationMethods`
+/// pairs out of the native Gemini list response.
+fn gemini_extract_models(v: &serde_json::Value) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    if let Some(items) = v["models"].as_array() {
+        for item in items {
+            let Some(name) = item["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) else { continue };
+            let name = name.strip_prefix("models/").unwrap_or(name).to_string();
+            let methods = item["supportedGenerationMethods"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            out.push((name, methods));
+        }
+    }
+    out
+}
+
+/// Percent-encode everything outside the unreserved set, for one query parameter value.
+fn percent_encode_query(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn openai_normalize_model_ids_for_endpoint(base: &str, mut models: Vec<String>) -> Vec<String> {
+    if openai_base_is_gemini(base) {
+        for model in &mut models {
+            if let Some(rest) = model.strip_prefix("models/") {
+                *model = rest.to_string();
+            }
+        }
+    }
+    models
+}
+
+fn openai_base_is_gemini(base: &str) -> bool {
+    let lower = base.trim().to_ascii_lowercase();
+    let no_scheme = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).unwrap_or(&lower);
+    no_scheme
+        .split('/')
+        .next()
+        .and_then(|host| host.split(':').next())
+        == Some("generativelanguage.googleapis.com")
+}
+
+fn fetch_openai_models_url(url: &str, key: &str, timeout_secs: u64) -> Result<Vec<String>> {
+    const SVC: &str = "OpenAI 互換 API";
+    let agent = http_agent(timeout_secs);
+    let auth = format!("Bearer {key}");
+    let mut req = agent.get(url);
+    req = req.header("authorization", auth.as_str());
+    let mut res = req.call().map_err(|e| transport_error(e, timeout_secs, SVC, key))?;
+    let status = res.status().as_u16();
+    let text = res
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| anyhow::anyhow!("{SVC} の応答を読めませんでした（ネットワークを確かめてください）: {}", redact(&e.to_string(), key)))?;
+    if !(200..300).contains(&status) {
+        bail!("{}", http_error_message(status, &text, SVC, key));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{SVC} のモデル一覧が JSON として読めませんでした"))?;
+    let models = openai_extract_model_ids(&v);
+    if models.is_empty() {
+        bail!("{SVC} のモデル一覧に使えるモデル名がありませんでした");
+    }
+    Ok(models)
+}
+
+fn openai_extract_model_ids(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(items) = v["data"].as_array() {
+        for item in items {
+            if let Some(id) = item["id"].as_str().map(str::trim).filter(|id| !id.is_empty()) {
+                if !out.iter().any(|seen| seen == id) {
+                    out.push(id.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 fn call_openai(s: &Settings, prompt: &str, input: &str, timeout_secs: u64, cancel: &AtomicBool) -> Result<String> {
     let key = openai_key(s)?;
     let model = s.openai_model.trim();
@@ -523,6 +713,40 @@ mod tests {
         (format!("http://127.0.0.1:{port}/v1/endpoint"), t)
     }
 
+    /// `serve_once` for sequential requests on one listener: answers each connection with
+    /// the next (status, body) pair and collects the request heads in order.
+    fn serve_many(responses: Vec<(u16, String)>) -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let t = thread::spawn(move || {
+            let mut heads = Vec::new();
+            for (status, body) in responses {
+                let (stream, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(stream);
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap() == 0 {
+                        break;
+                    }
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let res = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                r.get_mut().write_all(res.as_bytes()).unwrap();
+                heads.push(head);
+            }
+            heads
+        });
+        (format!("http://127.0.0.1:{port}"), t)
+    }
+
     #[test]
     fn anthropic_request_body_has_messages_api_shape() {
         let b = anthropic_request_body("claude-x", "SYS", "入力です");
@@ -569,6 +793,41 @@ mod tests {
         assert_eq!(openai_extract_text(&v).unwrap(), "一つ目\n二つ目");
         assert!(openai_extract_text(&serde_json::json!({"choices":[]})).is_err());
         assert!(openai_extract_text(&serde_json::json!({"choices":[{"message":{"content":""}}]})).is_err());
+    }
+
+    #[test]
+    fn openai_base_is_gemini_matches_only_the_gemini_host() {
+        assert!(openai_base_is_gemini("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assert!(openai_base_is_gemini("https://generativelanguage.googleapis.com/v1beta/openai/"));
+        assert!(openai_base_is_gemini("https://generativelanguage.googleapis.com:443/v1beta/openai"));
+        assert!(!openai_base_is_gemini("https://api.openai.com/v1"));
+        assert!(!openai_base_is_gemini("https://generativelanguage.googleapis.com.example.com/v1beta/openai"));
+    }
+
+    #[test]
+    fn openai_normalize_model_ids_strips_models_only_for_gemini() {
+        let ids = vec!["models/gemini-2.5-flash".to_string(), "anthropic/claude-sonnet-4.5".to_string()];
+        assert_eq!(
+            openai_normalize_model_ids_for_endpoint("https://generativelanguage.googleapis.com/v1beta/openai", ids.clone()),
+            vec!["gemini-2.5-flash", "anthropic/claude-sonnet-4.5"]
+        );
+        let unchanged = ids.clone();
+        assert_eq!(openai_normalize_model_ids_for_endpoint("https://openrouter.ai/api/v1", ids), unchanged);
+    }
+
+    #[test]
+    fn openai_extract_model_ids_reads_data_ids_without_duplicates() {
+        let v = serde_json::json!({"object":"list","data":[
+            {"id":"gemini-2.5-flash"},
+            {"id":""},
+            {"object":"model"},
+            {"id":" gpt-x "},
+            {"id":"gpt-x"},
+            {"id":"local-model"}
+        ]});
+        assert_eq!(openai_extract_model_ids(&v), vec!["gemini-2.5-flash", "gpt-x", "local-model"]);
+        assert!(openai_extract_model_ids(&serde_json::json!({"data":[]})).is_empty());
+        assert!(openai_extract_model_ids(&serde_json::json!({})).is_empty());
     }
 
     #[test]
@@ -693,6 +952,31 @@ mod tests {
     }
 
     #[test]
+    fn openai_models_roundtrip_gets_models_with_bearer() {
+        let (url, srv) = serve_once(200, r#"{"object":"list","data":[{"id":"gemini-2.5-flash"},{"id":"gemini-2.5-pro"}]}"#);
+        let host = url.trim_end_matches("/v1/endpoint").to_string();
+        let models = fetch_openai_models(&format!("{host}/v1/"), "sk-test-SECRET", 30).unwrap();
+        assert_eq!(models, vec!["gemini-2.5-flash", "gemini-2.5-pro"]);
+        let (head, body) = srv.join().unwrap();
+        let head = head.to_lowercase();
+        assert!(head.contains("get /v1/models"), "{head}");
+        assert!(head.contains("authorization: bearer sk-test-secret"), "{head}");
+        assert!(body.is_empty(), "{body}");
+    }
+
+    #[test]
+    fn openai_models_error_is_readable_and_never_contains_the_key() {
+        let (url, srv) = serve_once(401, r#"{"error":{"message":"bad key sk-test-SECRET"}}"#);
+        let host = url.trim_end_matches("/v1/endpoint").to_string();
+        let err = fetch_openai_models(&format!("{host}/v1"), "sk-test-SECRET", 30).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("401"), "{msg}");
+        assert!(msg.contains("<redacted>"), "{msg}");
+        assert!(!msg.contains("sk-test-SECRET"), "{msg}");
+        let _ = srv.join();
+    }
+
+    #[test]
     fn api_error_is_readable_and_never_contains_the_key() {
         // the mock echoes the key back inside error.message on purpose: the
         // returned error string must still not contain it (it becomes <redacted>)
@@ -731,5 +1015,111 @@ mod tests {
             let msg = format!("{err:#}");
             assert!(msg.contains("通信できませんでした"), "{msg}");
         }
+    }
+
+    #[test]
+    fn dedicated_non_text_model_names_are_excluded() {
+        for id in [
+            "gemini-embedding-001",
+            "text-embedding-3-large",
+            "gemini-2.5-flash-preview-tts",
+            "gemini-2.5-flash-image",
+            "imagen-4.0-generate-001",
+            "nano-banana-pro-preview",
+            "lyria-3.5",
+            "veo-3.1-generate-preview",
+            "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-transcribe-1",
+            "whisper-1",
+            "dall-e-3",
+            "omni-moderation-latest",
+        ] {
+            assert!(model_id_is_dedicated_non_text(id), "{id}");
+        }
+        for id in [
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-flash-lite-latest",
+            "gemma-4-31b-it",
+            "deep-research-preview-04-2026",
+            "gpt-4o",
+            "gpt-5.2",
+            "anthropic/claude-sonnet-4.5",
+            "qwen3-32b",
+        ] {
+            assert!(!model_id_is_dedicated_non_text(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn gemini_native_url_base_strips_openai_suffix() {
+        assert_eq!(
+            gemini_native_models_url_base("https://generativelanguage.googleapis.com/v1beta/openai"),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(
+            gemini_native_models_url_base("https://generativelanguage.googleapis.com/v1beta/openai/"),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(
+            gemini_native_models_url_base("https://generativelanguage.googleapis.com"),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+    }
+
+    #[test]
+    fn gemini_extract_models_reads_names_and_methods() {
+        let v = serde_json::json!({"models":[
+            {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent","countTokens"]},
+            {"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/no-methods"}
+        ]});
+        let got = gemini_extract_models(&v);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].0, "gemini-2.5-flash");
+        assert_eq!(got[0].1, vec!["generateContent", "countTokens"]);
+        assert_eq!(got[2].0, "no-methods");
+        assert!(got[2].1.is_empty());
+        assert!(gemini_extract_models(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn gemini_native_roundtrip_filters_and_sends_key_only_as_goog_header() {
+        let body = r#"{"models":[
+            {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent","countTokens"]},
+            {"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/gemini-2.5-flash-preview-tts","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-2.5-flash-native-audio-preview","supportedGenerationMethods":["bidiGenerateContent"]},
+            {"name":"models/gemma-4-31b-it","supportedGenerationMethods":["generateContent"]}
+        ]}"#;
+        let (host, srv) = serve_many(vec![(200, body.to_string())]);
+        let models = fetch_gemini_native_models(&host, "sk-test-SECRET", 30).unwrap();
+        // tts is out on the dedicated-name rule even though it supports generateContent;
+        // embedding and the audio-native live model are out on capability
+        assert_eq!(models, vec!["gemini-2.5-flash", "gemma-4-31b-it"]);
+        let heads = srv.join().unwrap();
+        let head = heads[0].to_lowercase();
+        assert!(head.contains("get /v1beta/models"), "{head}");
+        assert!(head.contains("x-goog-api-key: sk-test-secret"), "{head}");
+        assert!(!head.contains("authorization"), "{head}");
+    }
+
+    #[test]
+    fn gemini_native_follows_page_tokens() {
+        let page1 = r#"{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"tok/2"}"#;
+        let page2 = r#"{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}"#;
+        let (host, srv) = serve_many(vec![(200, page1.to_string()), (200, page2.to_string())]);
+        let models = fetch_gemini_native_models(&host, "sk-x", 30).unwrap();
+        assert_eq!(models, vec!["gemini-2.5-flash", "gemini-2.5-pro"]);
+        let heads = srv.join().unwrap();
+        assert_eq!(heads.len(), 2);
+        assert!(heads[0].to_lowercase().contains("get /v1beta/models?pagesize=200"), "{}", heads[0]);
+        assert!(heads[1].to_lowercase().contains("pagetoken=tok%2f2"), "{}", heads[1]);
+    }
+
+    #[test]
+    fn percent_encode_query_encodes_reserved_bytes() {
+        assert_eq!(percent_encode_query("abc-DEF_123.~"), "abc-DEF_123.~");
+        assert_eq!(percent_encode_query("a/b+c="), "a%2Fb%2Bc%3D");
     }
 }
