@@ -178,12 +178,74 @@ fn http_agent(timeout_secs: u64) -> ureq::Agent {
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
-    ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
         .http_status_as_error(false)
-        .build()
-        .new_agent()
+        .build();
+    // ureq::unversioned is exempt from semver; ureq is pinned to an exact version in
+    // Cargo.toml for that reason.
+    ureq::Agent::with_parts(
+        config,
+        ureq::unversioned::transport::DefaultConnector::default(),
+        FamilyInterleaveResolver,
+    )
+}
+
+/// The addresses of one host, IPv6 and IPv4 interleaved, the family of the OS's first
+/// answer first. ureq tries the resolved addresses in order and gives the first one
+/// half of the whole time budget. When a network hands out IPv6 addresses that are
+/// silently dropped (no route, no refusal — a common broken home router setup), the
+/// un-interleaved order would burn the whole budget on black-holed IPv6 attempts and
+/// never reach the working IPv4 addresses. Interleaving lets the other family answer
+/// within a quarter of the budget while keeping the OS's family preference first.
+fn interleave_families(addrs: &[std::net::SocketAddr]) -> Vec<std::net::SocketAddr> {
+    use std::net::SocketAddr;
+    let v4: Vec<&SocketAddr> = addrs.iter().filter(|a| a.is_ipv4()).collect();
+    let v6: Vec<&SocketAddr> = addrs.iter().filter(|a| a.is_ipv6()).collect();
+    if v4.is_empty() || v6.is_empty() {
+        return addrs.to_vec();
+    }
+    let (first, second) = if addrs[0].is_ipv6() { (v6, v4) } else { (v4, v6) };
+    let mut out = Vec::with_capacity(addrs.len());
+    let mut i1 = first.into_iter();
+    let mut i2 = second.into_iter();
+    loop {
+        let mut any = false;
+        if let Some(a) = i1.next() {
+            out.push(*a);
+            any = true;
+        }
+        if let Some(a) = i2.next() {
+            out.push(*a);
+            any = true;
+        }
+        if !any {
+            break;
+        }
+    }
+    out
+}
+
+/// Default resolution, reordered by [`interleave_families`].
+#[derive(Debug)]
+struct FamilyInterleaveResolver;
+
+impl ureq::unversioned::resolver::Resolver for FamilyInterleaveResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let resolved = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)?;
+        let ordered = interleave_families(&resolved.iter().copied().collect::<Vec<_>>());
+        let mut out = self.empty();
+        for a in ordered {
+            out.push(a);
+        }
+        Ok(out)
+    }
 }
 
 /// Run `f` on a helper thread with a clone of `agent`. `cancel` or exceeding
@@ -674,6 +736,38 @@ pub fn run(dir: &Path, s: &Settings, cancel: &AtomicBool, log: &dyn Fn(String)) 
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
+
+    fn sa4(a: u8, b: u8, c: u8, d: u8) -> std::net::SocketAddr {
+        std::net::SocketAddr::from(([a, b, c, d], 443))
+    }
+
+    fn sa6(n: u16) -> std::net::SocketAddr {
+        std::net::SocketAddr::from(([0x2001, 0x4860, 0, 0, 0, 0, 0, n], 443))
+    }
+
+    #[test]
+    fn interleave_families_keeps_single_family_order() {
+        let only4 = vec![sa4(1, 1, 1, 1), sa4(2, 2, 2, 2)];
+        assert_eq!(interleave_families(&only4), only4);
+        let only6 = vec![sa6(1), sa6(2)];
+        assert_eq!(interleave_families(&only6), only6);
+        let empty: Vec<std::net::SocketAddr> = vec![];
+        assert_eq!(interleave_families(&empty), empty);
+    }
+
+    #[test]
+    fn interleave_families_alternates_starting_with_the_first_family() {
+        // IPv6 first (the broken-home-router case): an IPv4 answer must land at
+        // position 1, not behind every black-holed IPv6 address.
+        let mixed = vec![sa6(1), sa6(2), sa6(3), sa4(1, 1, 1, 1), sa4(2, 2, 2, 2)];
+        assert_eq!(
+            interleave_families(&mixed),
+            vec![sa6(1), sa4(1, 1, 1, 1), sa6(2), sa4(2, 2, 2, 2), sa6(3)]
+        );
+        // IPv4 first keeps IPv4 first.
+        let mixed4 = vec![sa4(1, 1, 1, 1), sa4(2, 2, 2, 2), sa6(1)];
+        assert_eq!(interleave_families(&mixed4), vec![sa4(1, 1, 1, 1), sa6(1), sa4(2, 2, 2, 2)]);
+    }
 
     /// One-shot HTTP/1.1 mock: accepts one POST, replies `status` + `body`,
     /// and hands the received request head and body back through the join handle.
