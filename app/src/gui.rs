@@ -389,10 +389,37 @@ fn clip(s: &str, n: usize) -> String {
     if s.chars().count() > n || s.lines().count() > 1 { format!("{one}…") } else { one }
 }
 
+fn spawn_startup_asr_warmup(o: &GuiOpts) {
+    if o.demo || o.scene.is_some() || o.selftest.is_some() || o.shot.is_some() {
+        return;
+    }
+    let model_opt = o.common.model.clone();
+    let threads = o.common.threads;
+    let _ = thread::Builder::new().name("asr-startup-warmup".into()).spawn(move || {
+        if !crate::asr::warmup_worth_trying() {
+            return;
+        }
+        let model = match crate::resolve_whisper(&model_opt) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("[asr] startup warmup skipped: {e:#}");
+                return;
+            }
+        };
+        eprintln!("[asr] startup warmup: preparing the transcription engine");
+        let t = Instant::now();
+        match crate::asr::warmup_model_once(&model.to_string_lossy(), threads) {
+            Ok(()) => eprintln!("[asr] startup warmup: done after {:.1} s", t.elapsed().as_secs_f64()),
+            Err(e) => eprintln!("[asr] startup warmup failed: {e:#}"),
+        }
+    });
+}
+
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, o: GuiOpts) -> Self {
         install_fonts(&cc.egui_ctx);
         install_style(&cc.egui_ctx);
+        spawn_startup_asr_warmup(&o);
         let top = o.settings.always_on_top;
         if top {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
