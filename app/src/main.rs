@@ -106,6 +106,9 @@ pub struct GuiArgs {
     /// Test: open the settings window at start (for screenshots)
     #[arg(long, hide = true)]
     open_settings: bool,
+    /// Test: keep the OpenAI-compatible model list popup open in the settings window
+    #[arg(long, hide = true)]
+    openai_list_open: bool,
     /// Test: start the CUDA pack download as soon as the settings window opens
     #[arg(long, hide = true)]
     selftest_cuda_download: bool,
@@ -170,6 +173,7 @@ fn run_gui(g: GuiArgs) -> Result<()> {
         scene: g.scene,
         scene_dir: g.scene_dir,
         open_settings: g.open_settings,
+        openai_list_open: g.openai_list_open,
         selftest_cuda_download: g.selftest_cuda_download,
     })
 }

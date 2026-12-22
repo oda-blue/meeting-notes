@@ -245,7 +245,7 @@ app\target\release\meeting-notes.exe minutes --dir <会議フォルダ>   # 議�
 - 折り返しは自前（`break_lines`）: 表示幅と文字幅を測って行を切り、行頭に来てはいけない文字（。、）」…ー・小さい仮名など）は直前の文字と一緒に次の行へ送り、行末に来てはいけない開き括弧も次の行へ送る。長い英数字・URL は端で途中から折る。結果は（本文・幅・文字サイズ）ごとに覚え、幅が変わった行だけ切り直す（覚える量は最大 1600 件）。
 - **コピー**: (1) 文字起こし・議事録の本文はマウスでなぞって選択でき、Ctrl+C でコピーできる（折り返しで入れた改行はコピーした文字列から取り除く＝元の 1 文に戻る）。(2) 発話の上で右クリック →「この発言をコピー」（本文だけ）「時刻と話者つきでコピー」（`[00:14:22] 自分: 本文`）。議事録の上で右クリック →「議事録をすべてコピー」（Markdown の原文）。(3) 各見出し行の「コピー」: 文字起こしは会議フォルダの `transcript.md` の全文（画面の 500 行ではなくファイル。押した時だけ読む）、議事録は表示中の Markdown の原文。押すと 1.5 秒だけ「コピーしました」に変わる。
 - 「フォルダ」は、会議があればその会議のフォルダ、まだ開始していなければ保存先（meetings フォルダ）を Explorer で開く。パスは絶対パス・区切り `\`・`\\?\` の接頭辞なしに整えて渡す（`/` 区切りの保存先でも開く）。無い場合は作り、作れなければ存在する一番近い親を開く。開けない時だけ警告に出る。「開く」（`minutes.md`）は既定のアプリで開く。
-- 「設定」（「フォルダ」「手前」の隣）は、議事録を作る AI とモデルの設定画面を窓の中に開く。変えられるのは、作り方（`minutes_engine`）、Claude Code / Anthropic で使うモデル（最終議事録は `minutes_model`、会議中の途中版は `live_model`）、OpenAI 互換の接続先（`openai_base_url`）とモデル（`openai_model`）。モデル名は一覧から選ぶのではなく文字で書く（近くに例を示す）。API キーは選んだエンジンに応じた入力欄に入れる（目隠し表示が既定で、「見る」で一時的に見える。空にして保存すると設定ファイルから消える）。「保存」で 7 つのキーをまとめて 1 回書き込む（他のキーは変えない）。「やめる」・Esc・外側のクリックは保存しない。モデル名の空欄や `http(s)://` で始まらない base URL は保存せず理由を出す。`http://` の外部サーバーには、API キーが暗号化されず見える危険の注意を出す（ローカルサーバーは対象外）。保存した内容は動いている議事録スレッドにも渡るので、会議の途中でも次の更新・清書から使われる。
+- 「設定」（「フォルダ」「手前」の隣）は、議事録を作る AI とモデルの設定画面を窓の中に開く。変えられるのは、作り方（`minutes_engine`）、Claude Code / Anthropic で使うモデル（最終議事録は `minutes_model`、会議中の途中版は `live_model`）、OpenAI 互換の接続先（`openai_base_url`）とモデル（`openai_model`）。OpenAI 互換のモデル名は、API キーと接続先がそろった時に `<base URL>/models` から取った一覧から選べる。手入力もでき、一覧に無い名前も使える。読み込めない時は preset に合う既定名が入る。API キーは選んだエンジンに応じた入力欄に入れる（目隠し表示が既定で、「見る」で一時的に見える。空にして保存すると設定ファイルから消える）。「保存」で 7 つのキーをまとめて 1 回書き込む（他のキーは変えない）。「やめる」・Esc・外側のクリックは保存しない。モデル名の空欄や `http(s)://` で始まらない base URL は保存せず理由を出す。`http://` の外部サーバーには、API キーが暗号化されず見える危険の注意を出す（ローカルサーバーは対象外）。保存した内容は動いている議事録スレッドにも渡るので、会議の途中でも次の更新・清書から使われる。
 - 窓を閉じる／停止すると recorder を止め、残りを文字起こししてから自動で閉じる（閉じる操作では議事録の清書は作らない）。その途中でもう一度閉じると「残りの文字起こしを待たずに終了しますか？」と聞き、「すぐ終了」でその場で終わる（WAV は残る。recorder は標準入力が閉じて自分で終わる）。文字起こしが止まった時（モデルを読めない・10 回続けて失敗）は録音を続け、警告に出す。1 発話だけの失敗は飛ばして続ける。片方の WAV が 30 秒たってもできない時は警告を出し、できしだい文字起こしする。「開始」で `<保存先>/<YYYY-MM-DD_HHMMSS>/` を作り、そこへ録る。完了後にもう一度「開始」すると新しい会議になる。
 - 待機中は再描画しない。録音中はイベントと 1 秒ごと（議事録の更新中・「コピーしました」の表示中も同じ）だけ。
 
@@ -309,7 +309,7 @@ recorder は `--recorder` / `MN_RECORDER` で差し替えられる（検証用�
 | OpenRouter | `https://openrouter.ai/api/v1` | `anthropic/claude-sonnet-4.5` など | OpenRouter の API キー |
 | ローカルの互換サーバー | 例: `http://127.0.0.1:8080/v1` | サーバーのモデル名 | 認証が要らなければ任意の値 |
 
-- 応答の本文は `choices[0].message.content` を読む。ストリーミングや reasoning など provider 固有の機能は使っていない（どこでも動く最小の形）。
+- 応答の本文は `choices[0].message.content` を読む。ストリーミングや reasoning など provider 固有の機能は使っていない（どこでも動く最小の形）。設定画面のモデル一覧は `<base URL>/models` を GET して `data[].id` を読む。Gemini の接続先では、返ってくる `models/` の接頭辞を外して表示する（chat completions に渡す名前に合わせる）。キーは `Authorization: Bearer` でその接続先にだけ送る。一覧は文章を作れるモデルに絞る。Gemini ではまずネイティブの `/v1beta/models` を `x-goog-api-key` ヘッダで取り（同じ接続先のホストにだけ送る）、`supportedGenerationMethods` に `generateContent` を含むものだけにする。埋め込み・画像生成・音声の専用モデル（TTS などは generateContent 対応でも専用）は、名前に `embed`・`tts`・`image`・`imagen`・`nano-banana`・`lyria`・`veo`・`audio`・`transcribe`・`whisper`・`dall-e`・`moderation`・`speech` を含むものとして外す。ネイティブの API が取れない時は OpenAI 互換の一覧に名前の絞り込みだけをかける。Gemini 以外の接続先でも同じ名前の絞り込みをかける（OpenAI 互換の一覧には能力の情報が無いため）。
 
 `claude` の呼び方（engine が `cli` の時。途中更新・清書・CLI 共通。`app/src/minutes.rs`）:
 
@@ -326,7 +326,7 @@ claude -p --model <モデル> --tools "" --setting-sources "" --max-turns 1 --ou
 - 出力の見出し: 要約 / 話題ごとの要点 / 決定事項 / 宿題（誰が・何を・いつまで）/ 未決の点・次回に持ち越すこと。
 - CLI: `meeting-notes minutes --dir <会議フォルダ>` は今までどおり（全文から `minutes.md` を作る。`--engine api` / `--engine openai` で API 呼び出しに切り替えられる）。
 
-検証用の隠しオプション（`gui`）: `--demo`（作り話の行を流し、`transcript.jsonl` にも書く。速さは環境変数 `MN_DEMO_LPS`＝1 秒あたりの行数）、`--auto-start`、`--auto-stop-secs`、`--auto-mode live|after --auto-mode-secs N`（切り替えを再現）、`--shot <png> --shot-after <秒> --shot-size 440x680`、`--selftest-copy drag|line|meta|text|min|folder|folder-done`、`--auto-start-delay-secs N` / `--open-devices` / `--pick-system <名前の一部>` / `--pick-mic <名前の一部>` / `--auto-close-secs N`（機器の表示の確認用）（選択ドラッグ・右クリック項目・各ボタンと同じ処理を呼ぶ検証用）、`--scene <名前> --scene-dir <作り話のフォルダ>`（固定の画面状態を撮る）、`--open-settings`（設定画面を開いた状態で始める。`--scene` や `--shot` と一緒に使える）。
+検証用の隠しオプション（`gui`）: `--demo`（作り話の行を流し、`transcript.jsonl` にも書く。速さは環境変数 `MN_DEMO_LPS`＝1 秒あたりの行数）、`--auto-start`、`--auto-stop-secs`、`--auto-mode live|after --auto-mode-secs N`（切り替えを再現）、`--shot <png> --shot-after <秒> --shot-size 440x680`、`--selftest-copy drag|line|meta|text|min|folder|folder-done`、`--auto-start-delay-secs N` / `--open-devices` / `--pick-system <名前の一部>` / `--pick-mic <名前の一部>` / `--auto-close-secs N`（機器の表示の確認用）（選択ドラッグ・右クリック項目・各ボタンと同じ処理を呼ぶ検証用）、`--scene <名前> --scene-dir <作り話のフォルダ>`（固定の画面状態を撮る）、`--open-settings`（設定画面を開いた状態で始める。`--scene` や `--shot` と一緒に使える）、`--openai-list-open`（OpenAI 互換のモデル一覧を開いたままにする。画面撮影用）。
 
 ## メモリの方針
 
