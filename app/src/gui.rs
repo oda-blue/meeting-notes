@@ -228,21 +228,25 @@ fn bold(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(bold_font(size))
 }
 
+#[cfg(windows)]
 fn load_font(names: &[&str]) -> Option<Vec<u8>> {
     let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
     names.iter().find_map(|f| std::fs::read(Path::new(&win).join("Fonts").join(f)).ok())
 }
 
+#[cfg(windows)]
 fn add_system_font(defs: &mut egui::FontDefinitions, name: &str, files: &[&str]) -> bool {
     let Some(bytes) = load_font(files) else { return false };
     defs.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
     true
 }
 
+#[cfg(windows)]
 fn installed_font_names(defs: &egui::FontDefinitions, names: &[&str]) -> Vec<String> {
     names.iter().filter(|n| defs.font_data.contains_key(**n)).map(|n| (*n).to_string()).collect()
 }
 
+#[cfg(windows)]
 fn install_fonts(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::empty();
     let jp = add_system_font(&mut defs, "jp", &["YuGothM.ttc", "YuGothR.ttc", "meiryo.ttc", "msgothic.ttc", "yumin.ttf"]);
@@ -258,6 +262,20 @@ fn install_fonts(ctx: &egui::Context) {
     defs.families.insert(FontFamily::Monospace, installed_font_names(&defs, &["mono", "mono-jp", "jp", "emoji", "symbols"]));
     // bold: a real bold face under another name; without one, the regular face (emphasis by colour / size)
     defs.families.insert(FontFamily::Name("bold".into()), installed_font_names(&defs, &["jpb", "jp", "emoji", "symbols", "mono", "mono-jp"]));
+    ctx.set_fonts(defs);
+}
+
+// Linux: eframe's system_fonts fallback (fontconfig through fontique) is asked for
+// every glyph no installed font has, so CJK and emoji come from the system's fonts.
+#[cfg(not(windows))]
+fn install_fonts(ctx: &egui::Context) {
+    // egui's bundled fonts for Latin; fontconfig covers CJK/emoji through the
+    // system fallback. There is no bold font in the bundle, so bold is the same
+    // shape as the body for now.
+    let mut defs = egui::FontDefinitions::default();
+    if let Some(prop) = defs.families.get(&FontFamily::Proportional).cloned() {
+        defs.families.insert(FontFamily::Name("bold".into()), prop);
+    }
     ctx.set_fonts(defs);
 }
 
@@ -370,22 +388,30 @@ fn level_bar(ui: &mut Ui, frac: Option<f32>, quiet: bool) -> Rect {
     rect
 }
 
-/// A path the Windows shell understands: absolute, every separator `\`, no `\\?\` prefix, no `.` / `..`.
-fn win_path(p: &Path) -> PathBuf {
+/// A path the OS shell tools understand: absolute, canonicalized when possible.
+/// On Windows every separator becomes a backslash and any verbatim prefix goes away.
+fn shell_path(p: &Path) -> PathBuf {
     let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map(|c| c.join(p)).unwrap_or_else(|_| p.to_path_buf()) };
     let abs = std::fs::canonicalize(&abs).unwrap_or(abs);
-    let s = abs.to_string_lossy().replace('/', "\\");
-    let s = s.strip_prefix("\\\\?\\").unwrap_or(&s);
-    PathBuf::from(s.replace("\\.\\", "\\"))
+    #[cfg(windows)]
+    {
+        let s = abs.to_string_lossy().replace('/', "\\");
+        let s = s.strip_prefix("\\\\?\\").unwrap_or(&s);
+        PathBuf::from(s.replace("\\.\\", "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        abs
+    }
 }
 
 /// Opens a folder in Explorer. A folder that does not exist is created; if that fails the nearest existing parent is opened.
 /// Returns the path that was handed to explorer.exe.
 fn open_folder(p: &Path) -> Result<PathBuf, String> {
-    let mut t = win_path(p);
+    let mut t = shell_path(p);
     if !t.is_dir() {
         let _ = std::fs::create_dir_all(&t);
-        t = win_path(&t);
+        t = shell_path(&t);
     }
     while !t.is_dir() {
         match t.parent() {
@@ -393,23 +419,38 @@ fn open_folder(p: &Path) -> Result<PathBuf, String> {
             _ => return Err(format!("フォルダを開けません: {}", p.display())),
         }
     }
-    eprintln!("open folder: explorer.exe \"{}\"", t.display());
-    std::process::Command::new("explorer.exe").arg(&t).spawn().map_err(|e| format!("エクスプローラーを開けません: {e}"))?;
+    #[cfg(windows)]
+    {
+        eprintln!("open folder: explorer.exe \"{}\"", t.display());
+        std::process::Command::new("explorer.exe").arg(&t).spawn().map_err(|e| format!("エクスプローラーを開けません: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("open folder: xdg-open \"{}\"", t.display());
+        std::process::Command::new("xdg-open").arg(&t).spawn().map_err(|e| format!("フォルダを開けません: {e}"))?;
+    }
     Ok(t)
 }
 
 /// Opens a file with its default app (no console window).
 fn open_file(p: &Path) -> Result<PathBuf, String> {
-    let t = win_path(p);
+    let t = shell_path(p);
     if !t.is_file() {
         return Err(format!("ファイルがありません: {}", t.display()));
     }
-    eprintln!("open file: cmd /c start \"\" \"{}\"", t.display());
-    let mut c = std::process::Command::new("cmd");
-    c.args(["/c", "start", ""]).arg(&t);
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
-    c.spawn().map_err(|e| format!("開けません: {e}"))?;
+    {
+        eprintln!("open file: cmd /c start \"\" \"{}\"", t.display());
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/c", "start", ""]).arg(&t);
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+        c.spawn().map_err(|e| format!("開けません: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("open file: xdg-open \"{}\"", t.display());
+        std::process::Command::new("xdg-open").arg(&t).spawn().map_err(|e| format!("開けません: {e}"))?;
+    }
     Ok(t)
 }
 
@@ -847,7 +888,7 @@ impl App {
         if self.o.scene.is_some() || self.list_at.elapsed() < Duration::from_secs(10) {
             return;
         }
-        if let Ok(rec) = crate::resolve(&self.o.recorder, "recorder/bin/mn-recorder.exe", "mn-recorder.exe") {
+        if let Ok(rec) = crate::resolve(&self.o.recorder, crate::RECORDER_REL, crate::RECORDER_WHAT) {
             let c2 = ctx.clone();
             self.list_at = Instant::now();
             self.poller = Some(Poller::spawn(rec, None, 3_600_000, Arc::new(move || c2.request_repaint())));
@@ -1496,6 +1537,9 @@ impl App {
                     text_label(ui, note, 12.0, WEAK, false);
                 });
         }
+        // the CUDA pack is a Windows-only artifact (NVIDIA driver + DLL zip);
+        // on Linux there is nothing useful to download here
+        #[cfg(windows)]
         self.cuda_pack_ui(ui);
         ui.add_space(4.0);
         self.conf_draft = Some(draft);
@@ -1504,6 +1548,7 @@ impl App {
     /// The CUDA pack part of the settings page: whether this PC has an NVIDIA GPU, whether
     /// the pack is already in, and the download with its progress. The pack only helps PCs
     /// with an NVIDIA GPU; without one there is nothing to do here (Vulkan is already fast).
+    #[cfg(windows)]
     fn cuda_pack_ui(&mut self, ui: &mut Ui) {
         ui.add_space(14.0);
         ui.label(bold("CUDA パック", 13.0));
@@ -1767,7 +1812,7 @@ impl App {
             let rec = if self.o.demo {
                 PathBuf::new()
             } else {
-                crate::resolve(&self.o.recorder, "recorder/bin/mn-recorder.exe", "mn-recorder.exe")?
+                crate::resolve(&self.o.recorder, crate::RECORDER_REL, crate::RECORDER_WHAT)?
             };
             std::fs::create_dir_all(&dir)?;
             Ok((model, vad, rec))
@@ -2257,7 +2302,7 @@ impl eframe::App for App {
                 let need_watch = self.watcher.is_none() && !(self.rec_missing) || (self.watcher.is_some() && self.watch_key != key);
                 let need_list = self.poller.is_none() && self.dev.is_none() && !self.rec_missing;
                 if need_watch || need_list {
-                    match crate::resolve(&self.o.recorder, "recorder/bin/mn-recorder.exe", "mn-recorder.exe") {
+                    match crate::resolve(&self.o.recorder, crate::RECORDER_REL, crate::RECORDER_WHAT) {
                         Ok(rec) => {
                             if need_list {
                                 let c2 = ctx.clone();
@@ -2719,7 +2764,7 @@ impl App {
     /// added in the current (right-to-left) layout.
     fn chips(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let target = self.meeting_dir.clone().unwrap_or_else(|| self.o.settings.meetings_dir.clone());
-        let tip = win_path(&target).display().to_string();
+        let tip = shell_path(&target).display().to_string();
         if small_btn(ui, "フォルダ", false, &tip) {
             self.open_folder_now();
         }

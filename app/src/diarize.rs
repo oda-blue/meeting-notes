@@ -22,7 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const DIR: &str = "models/diarize";
+#[cfg(windows)]
 const DLL: &str = "speech.dll";
+#[cfg(not(windows))]
+const DLL: &str = "libspeech.so";
 const MODEL: &str = "Nemotron-3-Diarization-99M-Q8_0.gguf";
 /// Same speaker and at most this gap -> one turn (one transcript line). 1 s cut
 /// sentences at every breath and whisper lost the context ("を加味" -> "おかみ").

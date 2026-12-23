@@ -4,6 +4,7 @@ app/target-dist*/
 recorder/bin/
 recorder/obj/
 bin/
+!recorder-rs/src/bin/
 obj/
 target/
 dist/

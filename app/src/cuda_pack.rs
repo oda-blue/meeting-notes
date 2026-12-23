@@ -392,12 +392,14 @@ fn has_versioned_dll(dir: &Path, prefix: &str) -> bool {
 }
 
 fn detect_nvidia_gpu() -> Option<String> {
+    #[cfg(windows)]
     if let Some(name) = detect_nvidia_gpu_powershell() {
         return Some(name);
     }
     detect_nvidia_gpu_smi()
 }
 
+#[cfg(windows)]
 fn detect_nvidia_gpu_powershell() -> Option<String> {
     let query = "Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI\\VEN_10DE*' } | Select-Object -First 1 -ExpandProperty Name";
     let mut cmd = Command::new("powershell.exe");
@@ -417,7 +419,10 @@ fn detect_nvidia_gpu_powershell() -> Option<String> {
 }
 
 fn detect_nvidia_gpu_smi() -> Option<String> {
+    #[cfg(windows)]
     let mut cmd = Command::new("nvidia-smi.exe");
+    #[cfg(not(windows))]
+    let mut cmd = Command::new("nvidia-smi");
     cmd.args(["--query-gpu=name", "--format=csv,noheader"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

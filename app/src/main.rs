@@ -259,6 +259,15 @@ pub fn find_up(rel: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+pub const RECORDER_REL: &str = "recorder/bin/mn-recorder.exe";
+#[cfg(not(windows))]
+pub const RECORDER_REL: &str = "recorder/bin/mn-recorder";
+#[cfg(windows)]
+pub const RECORDER_WHAT: &str = "mn-recorder.exe";
+#[cfg(not(windows))]
+pub const RECORDER_WHAT: &str = "mn-recorder";
+
 pub fn resolve(opt: &Option<PathBuf>, rel: &str, what: &str) -> Result<PathBuf> {
     if let Some(p) = opt {
         if p.exists() {
@@ -328,7 +337,7 @@ fn main() -> Result<()> {
         Cmd::Record { out, recorder, mic, system, common } => {
             let model = resolve_whisper(&common.model)?;
             let vad = resolve(&common.vad_model, "models/ggml-silero-v5.1.2.bin", "VAD model")?;
-            let rec = resolve(&recorder, "recorder/bin/mn-recorder.exe", "mn-recorder.exe")?;
+            let rec = resolve(&recorder, RECORDER_REL, RECORDER_WHAT)?;
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             {
                 let stop = stop.clone();

@@ -9,7 +9,7 @@ anyhow = "1.0.104"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 ctrlc = "3.5.2"
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "clipboard"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "clipboard", "x11", "wayland", "system_fonts"] }
 epaint = { version = "0.37.0", default-features = false, features = ["color_fonts"] }
 libloading = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }
