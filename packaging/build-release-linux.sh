@@ -27,6 +27,19 @@ fi
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
+# Panic and assertion messages carry source paths. Keep the builder's home
+# folder out of the distributed binaries, as the Windows build already does.
+CARGO_HOME_FOR_MAP="${CARGO_HOME:-$HOME/.cargo}"
+RUST_REMAP="--remap-path-prefix=$CARGO_HOME_FOR_MAP=deps --remap-path-prefix=$ROOT=meeting-notes"
+RUST_SYSROOT=$(rustc --print sysroot 2>/dev/null || true)
+if [ -n "$RUST_SYSROOT" ]; then
+    RUST_REMAP="$RUST_REMAP --remap-path-prefix=$RUST_SYSROOT=rust"
+fi
+export RUSTFLAGS="$RUST_REMAP"
+FILE_MAP="-ffile-prefix-map=$ROOT=meeting-notes -fmacro-prefix-map=$ROOT=meeting-notes -fdebug-prefix-map=$ROOT=meeting-notes"
+export CFLAGS="$FILE_MAP"
+export CXXFLAGS="$FILE_MAP"
+
 # Ubuntu 24.04 has glibc 2.39. Building on a newer Ubuntu can otherwise
 # silently produce a package that needs glibc 2.43 only for atan2f/sqrtf.
 # Link those two float calls through small compatibility wrappers, then check
@@ -127,6 +140,22 @@ for f in "$STAGE/meeting-notes" "$STAGE/recorder/bin/mn-recorder" \
     fi
 done
 [ "$glibc_bad" -eq 0 ] || exit 1
+
+# Builder paths are not secrets, but they are machine-specific noise in a
+# public artifact. The remap flags above should leave none behind.
+echo "== embedded build paths =="
+path_bad=0
+for f in "$STAGE/meeting-notes" "$STAGE/recorder/bin/mn-recorder" \
+    "$STAGE"/libwhisper.so.* "$STAGE"/libggml.so.* "$STAGE"/libggml-base.so.* \
+    "$STAGE"/libggml-cpu-*.so "$STAGE/models/diarize/libspeech.so.4"; do
+    [ -f "$f" ] || continue
+    if grep -a -q -e "$HOME" -e "$ROOT" "$f"; then
+        echo "error: $(basename "$f") contains a builder path" >&2
+        path_bad=1
+    fi
+done
+[ "$path_bad" -eq 0 ] || exit 1
+echo "no builder paths found"
 
 # backend/dl checks: the binaries must not depend on anything unusual
 echo "== ldd meeting-notes =="
