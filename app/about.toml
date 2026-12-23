@@ -1,8 +1,8 @@
 # cargo-about configuration for meeting-notes.
 # See packaging/generate-notices.ps1 for how THIRD-PARTY-NOTICES.txt is built.
 
-# The distributed app is Windows-only; limit the scan to crates that ship there.
-targets = ["x86_64-pc-windows-msvc"]
+# The distributed app ships on Windows and Linux; include the crates used by both.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 # Permissive licenses that are allowed in distributed binaries.
 # MPL-2.0 / EPL-2.0 are intentionally NOT listed: they are weak copyleft and
