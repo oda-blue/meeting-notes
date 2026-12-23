@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux counterpart of download-models.ps1 (temporary, phase 1).
+# Linux counterpart of download-models.ps1.
 # Fetches the whisper model, the Silero VAD model and the Nemotron diarization
 # model next to the meeting-notes binary, verifying size and SHA-256.
 set -eu

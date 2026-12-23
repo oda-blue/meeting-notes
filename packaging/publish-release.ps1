@@ -1,4 +1,4 @@
-﻿# GitHub Releases に本体 zip と CUDA パック zip を登録する。
+﻿# GitHub Releases に Windows 本体 zip・CUDA パック zip・Linux tar.gz を登録する。
 #   確認だけ: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\publish-release.ps1 -Version 0.1.0 -DryRun
 #   本番    : 上から -DryRun を外す（その場で公開される）
 # このスクリプトは git push をしない。公開するコミットは先に GitHub へ送っておく。
@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$')]
     [string]$Version,
+    [string]$NotesFile = '',
     [switch]$DryRun
 )
 
@@ -60,7 +61,8 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git が見つ
 $Zips = @()
 $ZipKinds = @(
     @{ Kind = '本体'; Pattern = 'meeting-notes-*windows-x64.zip' },
-    @{ Kind = 'CUDA パック'; Pattern = 'meeting-notes-*windows-x64-cuda-pack.zip' }
+    @{ Kind = 'CUDA パック'; Pattern = 'meeting-notes-*windows-x64-cuda-pack.zip' },
+    @{ Kind = 'Linux 本体'; Pattern = 'meeting-notes-*linux-x64.tar.gz' }
 )
 foreach ($zipKind in $ZipKinds) {
     $kind = $zipKind.Kind
@@ -70,8 +72,14 @@ foreach ($zipKind in $ZipKinds) {
     } elseif ($found.Count -gt 1) {
         Stop-OrWarn "dist に $kind の zip が複数あります。公開する 1 つだけを残してください: $($found.Name -join ', ')"
     } else {
-        if ($found[0].Name -match '^meeting-notes-v(.+?)-windows-x64(?:-cuda-pack)?\.zip$' -and $Matches[1] -ne $Version) {
-            Stop-OrWarn "zip の版が -Version $Version と違います: $($found[0].Name)"
+        $assetVersion = $null
+        if ($found[0].Name -match '^meeting-notes-v(.+?)-windows-x64(?:-cuda-pack)?\.zip$') {
+            $assetVersion = $Matches[1]
+        } elseif ($found[0].Name -match '^meeting-notes-v(.+?)-linux-x64\.tar\.gz$') {
+            $assetVersion = $Matches[1]
+        }
+        if ($assetVersion -and $assetVersion -ne $Version) {
+            Stop-OrWarn "配布物の版が -Version $Version と違います: $($found[0].Name)"
         }
         $Zips += $found[0]
     }
@@ -121,24 +129,31 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
 
 # PowerShell 5.1 は引数の中の二重引用符を壊すので、説明文に二重引用符を使わない。
 $Notes = @'
-オンライン会議の音声を PC の中だけで文字起こしし、AI で議事録を作る Windows 用のアプリです。音声は外に送りません。議事録を作る時だけ、文字起こしの文章を選んだ AI に送ります。
+オンライン会議の音声を PC の中だけで文字起こしし、AI で議事録を作る Windows / Linux 用のアプリです。音声は外に送りません。議事録を作る時だけ、文字起こしの文章を選んだ AI に送ります。
 
-## zip の種類
+## 配布物の種類
 
-- meeting-notes-v<版>-windows-x64.zip: 本体。CPU と Vulkan の文字起こしエンジンが入っています
-- meeting-notes-v<版>-windows-x64-cuda-pack.zip: NVIDIA の GPU がある人向けの追加パック。本体と同じフォルダに入れて使います
+- meeting-notes-v<版>-windows-x64.zip: Windows 本体。CPU と Vulkan の文字起こしエンジンが入っています
+- meeting-notes-v<版>-windows-x64-cuda-pack.zip: Windows で NVIDIA の GPU がある人向けの追加パック。本体と同じフォルダに入れて使います
+- meeting-notes-v<版>-linux-x64.tar.gz: Linux 本体。CPU の文字起こしエンジンが入っています
 
-CUDA パックが無くても、Vulkan が使える PC では GPU を使えます。CUDA パックを使うには NVIDIA の GPU ドライバーが必要です。CUDA Toolkit は要りません。
+CUDA パックが無くても、Vulkan が使える Windows PC では GPU を使えます。CUDA パックを使うには NVIDIA の GPU ドライバーが必要です。CUDA Toolkit は要りません。Linux 版は CPU だけで動くため、文字起こしには会議の時間の数倍かかります。
 
 ## 動作要件
 
-- Windows 10 / 11（64bit）。動作を確かめたのは Windows 11 です
-- 話者分けには Vulkan ランタイム
-- モデル用に約 3.3GB の空き容量
+- Windows 10 / 11（64bit）、または Ubuntu 24.04 以降に近い Linux（x86-64）
+- Linux では PipeWire か PulseAudio、X11 か Wayland が必要です
+- モデル用の空き容量（Windows は約 3.3GB、Linux は約 1GB）
 
-zip を展開した後、download-models.ps1 でモデルを取得してから meeting-notes.exe を開いてください。コード署名が無いため、SmartScreen の警告が出ることがあります。zip が正しいかは SHA256SUMS.txt で確かめられます。
+配布物を展開した後、Windows では download-models.ps1、Linux では download-models.sh でモデルを取得してからアプリを開いてください。Windows ではコード署名が無いため SmartScreen の警告が出ることがあります。配布物が正しいかは SHA256SUMS.txt で確かめられます。
 '@
-$Notes = $Notes.Replace('<版>', $Version)
+if ($NotesFile) {
+    if (-not (Test-Path $NotesFile -PathType Leaf)) { throw "リリース文のファイルがありません: $NotesFile" }
+    $notesPath = (Get-Item $NotesFile).FullName
+    $Notes = [System.IO.File]::ReadAllText($notesPath, [System.Text.UTF8Encoding]::new($false))
+} else {
+    $Notes = $Notes.Replace('<版>', $Version)
+}
 
 $TagArgs = @('-C', $Root, 'tag', $Tag, $Commit)
 # --repo と --target で、登録先とコミットを固定する。GitHub 側のタグは gh がこのコミットに作る。

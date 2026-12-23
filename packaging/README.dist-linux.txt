@@ -7,7 +7,7 @@ meeting-notes Linux 版
 
 1. tar.gz を好きな場所に展開します。
 
-   tar xzf meeting-notes-linux-x64.tar.gz
+   tar xzf meeting-notes-v0.3.0-linux-x64.tar.gz
    cd meeting-notes-linux-x64
 
 2. モデルをダウンロードします。最初は合計で約 1GB のファイルを取得します。
@@ -38,12 +38,17 @@ CPU のエンジンです。CPU の世代ごとの部品を複数入れてあり
   動作を確かめたのは Ubuntu 24.04 と 26.04 です。
 - PipeWire か PulseAudio の音の仕組み。Ubuntu のデスクトップなら入っています。
 - モデル用に約 1GB の空き容量。
+- モデルの取得には curl と unzip を使います。入っていない時は apt で入れてください。
 - 画面を使うには X11 か Wayland のデスクトップ。
 
 設定
 
 画面右上の「設定」で、議事録を作る AI（Claude Code / Anthropic / OpenAI互換）と、
 モデル名・OpenAI 互換の接続先（base URL）を変えられます。
-API キーはこの画面には入れません。環境変数に入れてください。
+API キーは設定画面の入力欄に入れられます。この PC の設定ファイルに保存され、
+Linux では持ち主だけが読み書きできる権限（600）に保たれます。環境変数に入れて
+使うこともでき、そちらが入っている時は環境変数が優先されます。キーの名前は、
+Anthropic の API なら ANTHROPIC_API_KEY、OpenAI 互換の API なら
+OPENAI_COMPAT_API_KEY です。
 
-詳しくは README.txt の下の方と、ソースの docs フォルダを見てください。
+詳しくはソースの README.md と docs フォルダを見てください。

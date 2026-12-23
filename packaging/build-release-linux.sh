@@ -2,7 +2,7 @@
 # Build the Linux distribution tarball:
 #   sh packaging/build-release-linux.sh [path-to-libspeech.so.4]
 #
-# Produces dist/meeting-notes-linux-x64.tar.gz with everything except the models
+# Produces dist/meeting-notes-v<version>-linux-x64.tar.gz with everything except the models
 # (download-models.sh is included instead).
 #
 # libspeech.so.4 is the diarization library, built from speech.cpp v0.11.0 for
@@ -15,7 +15,9 @@ set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 STAGE="$ROOT/dist/meeting-notes-linux-x64"
-OUT="$ROOT/dist/meeting-notes-linux-x64.tar.gz"
+VERSION=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$ROOT/app/Cargo.toml" | head -1)
+[ -n "$VERSION" ] || { echo "version not found in app/Cargo.toml" >&2; exit 1; }
+OUT="$ROOT/dist/meeting-notes-v$VERSION-linux-x64.tar.gz"
 
 LIBSPEECH="${1:-}"
 if [ -z "$LIBSPEECH" ]; then
@@ -46,7 +48,7 @@ cp "$ROOT/recorder-rs/target/release/mn-recorder" "$STAGE/recorder/bin/mn-record
 
 # ggml/whisper shared libraries and the cpu variants, flat next to the exe
 # (ggml scans the exe's folder for libggml-cpu-*.so and picks the best score)
-CPU_REF=$(find "$ROOT/app/target/release/build/whisper-rs-sys" -name 'libggml-cpu-x64.so' -path '*/out/bin/*' 2>/dev/null | head -1)
+CPU_REF=$(find "$ROOT/app/target/release/build/whisper-rs-sys" -name 'libggml-cpu-x64.so' -path '*/out/bin/*' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)
 [ -n "$CPU_REF" ] || { echo "libggml-cpu-x64.so not found; backend-dl build missing?" >&2; exit 1; }
 BIN_DIR=$(dirname "$CPU_REF")
 LIB_DIR=$(dirname "$BIN_DIR")/lib
@@ -73,6 +75,17 @@ for lic in "$HOME/speech.cpp/LICENSE" "$HOME/speech.cpp/LICENSE.md"; do
     [ -f "$lic" ] && cp "$lic" "$STAGE/licenses/speech.cpp-LICENSE.txt" && break
 done
 
+COMMIT=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)
+if [ -n "$COMMIT" ] && [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then
+    COMMIT="$COMMIT-dirty"
+fi
+cat > "$STAGE/BUILD-INFO.txt" <<EOF
+version=$VERSION
+backend=linux-x64-cpu
+commit=${COMMIT:-unknown}
+built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+
 # backend/dl checks: the binaries must not depend on anything unusual
 echo "== ldd meeting-notes =="
 ldd "$STAGE/meeting-notes" || true
@@ -81,6 +94,7 @@ ldd "$STAGE/recorder/bin/mn-recorder" || true
 echo "== ldd libspeech.so =="
 ldd "$STAGE/models/diarize/libspeech.so" || true
 
+rm -f "$OUT"
 (cd "$ROOT/dist" && tar czf "$(basename "$OUT")" meeting-notes-linux-x64)
 echo "done: $OUT"
 ls -la "$OUT"

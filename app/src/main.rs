@@ -31,7 +31,7 @@ struct Cli {
 
 #[derive(clap::Args, Clone)]
 pub struct Common {
-    /// ggml whisper model (default: models/ggml-large-v3.bin found near the exe, else ggml-large-v3-turbo.bin)
+    /// ggml whisper model (default: models/ggml-large-v3.bin found near the exe, else ggml-large-v3-turbo-q8_0.bin or ggml-large-v3-turbo.bin)
     #[arg(long, env = "MN_MODEL")]
     pub model: Option<PathBuf>,
     /// ggml Silero VAD model (default: models/ggml-silero-v5.1.2.bin)

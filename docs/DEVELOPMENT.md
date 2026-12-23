@@ -2,7 +2,7 @@
 
 アプリの紹介・ダウンロード・基本の使い方は [README](../README.md) にある。この文書のパスは、断りが無ければリポジトリの根から見たもの。
 
-オンライン会議（Zoom / Meet / Teams / LINE 通話など）の音声を PC の中で文字起こしし、Claude で議事録を作る Windows 用の小さなアプリ。
+オンライン会議（Zoom / Meet / Teams / LINE 通話など）の音声を PC の中で文字起こしし、Claude で議事録を作る Windows / Linux 用の小さなアプリ。
 
 - 自分の声（マイク）と相手の声（PC から出る音）を別々に録り、「自分」「相手」として文字にする。会議の後に相手側を声で人ごとに分け、「相手1」「相手2」…に直す。
 - 文字起こしは PC の中だけで動く（Whisper large-v3 + beam search。CPU / Vulkan / CUDA のビルドがある。話者分けは speech.cpp の Nemotron 3 Diarization）。外へ送らない。
@@ -14,14 +14,14 @@
 
 ## ふつうの使い方
 
-1. 配布 zip では、展開したフォルダで `download-models.ps1` を動かしてモデルを入れる（開発用の checkout でも同じ）。
-2. `meeting-notes.exe` を起動する（引数なしで窓が開く。開発用のビルドでは `app\target\release\meeting-notes.exe`）。
+1. 配布物では、展開したフォルダでモデル取得スクリプト（Windows は `download-models.ps1`、Linux は `download-models.sh`）を動かしてモデルを入れる（開発用の checkout でも同じ）。
+2. `meeting-notes` を起動する（引数なしで窓が開く。Windows の開発用ビルドでは `app\target\release\meeting-notes.exe`、Linux では `app/target/release/meeting-notes`）。
 3. 上の帯で、マイクと相手の音の機器名と音量の棒を確かめる（マイクに「無音」と出ていたらミュートを疑う）。
 4. 会議が始まったら「開始」。左に文字起こしが流れる。
 5. 終わったら「停止」。相手側の話者分け（下の「会議の後の話者分け」）が終わると、左の表示が「相手1」「相手2」…に置き換わる。右の「議事録を作る」を押すと議事録ができる（「会議中」を選んでいれば、会議中から右に途中版が出て、停止後に自動で清書される）。
 6. 会議を分けたい時は、停止してからもう一度「開始」（会議ごとに別のフォルダになる）。
 
-保存先は既定で `Documents\meeting-notes\<開始した日時>\`:
+保存先は既定で `Documents/meeting-notes/<開始した日時>/`:
 
 | ファイル | 中身 |
 | --- | --- |
@@ -57,8 +57,9 @@
 ## 構成
 
 ```
-recorder/   C# (.NET 8) の録音専用 exe（mn-recorder.exe）
+recorder/   C# (.NET 8) の Windows 用録音 exe（mn-recorder.exe）
             マイク -> mic.wav、スピーカー音のループバック -> system.wav（16kHz・モノ・16bit、同じ時計）
+recorder-rs/ Rust の Linux 用録音コマンド（mn-recorder。PipeWire / PulseAudio）
 app/        Rust のバイナリ meeting-notes
             gui（表示窓）/ record / transcribe / minutes。WAV を追記分だけ読み、VAD で発話を切り、whisper.cpp（CPU / Vulkan / CUDA）で文字起こし
 models/     ggml モデル置き場（.gitignore）
@@ -76,7 +77,7 @@ models/     ggml モデル置き場（.gitignore）
 
 ## ビルド
 
-前提: Windows 11、.NET SDK 8、Rust（cargo）、VS2022 Build Tools（C++ と cmake）。.NET SDK はビルドにだけ使う。配布する録音 exe は自己完結なので、使う側に .NET ランタイムは要らない。
+前提（Windows）: Windows 11、.NET SDK 8、Rust（cargo）、VS2022 Build Tools（C++ と cmake）。.NET SDK はビルドにだけ使う。配布する Windows の録音 exe は自己完結なので、使う側に .NET ランタイムは要らない。
 
 文字起こしのバックエンドは 3 通り。既定は CPU で、追加の SDK は要らないが遅い。`vulkan` は Vulkan SDK がビルドに必要で、実行には Vulkan に対応した GPU ドライバーが要る。`cuda` はビルドに CUDA Toolkit 12.x が必要で、NVIDIA 環境では一番速い。配布する CUDA 版には CUDA の DLL を入れるので、使う側に CUDA Toolkit は要らず、NVIDIA の GPU ドライバーだけが要る。
 
@@ -101,6 +102,8 @@ cargo build --release --no-default-features --features cuda
 Vulkan ビルドは、Visual Studio の C++ 環境と Ninja を読み込んだ上で `CMAKE_GENERATOR=Ninja` にする必要がある。配布用スクリプト（下）はこの準備を自動で行う。
 
 検証は `app/` で `$env:WHISPER_DONT_GENERATE_BINDINGS = "1"` を設定した PowerShell から `cargo test --no-default-features` を行う。recorder はリポジトリの根で `dotnet build recorder/mn-recorder.csproj -c Release` を行う。
+
+Linux のビルドと検証は Ubuntu 24.04 以降で行う。Rust（cargo）と C/C++ のビルド道具、cmake、pkg-config が必要で、画面の実行には X11 か Wayland、録音には PipeWire か PulseAudio が要る。`app/` で `cargo test --no-default-features`、`recorder-rs/` で `cargo test` を行う。配布物は `sh packaging/build-release-linux.sh` で作る。Linux 版の文字起こしエンジンは CPU だけで、backend-dl 方式により x64 の baseline と SSE/AVX などの variant から起動時に使える一番速いものを選ぶ。
 
 モデルは `packaging/download-models.ps1` で `models/` に入る（git に載せない。サイズと SHA-256 を確かめ、正しいファイルが既にあれば飛ばす）:
 
@@ -138,13 +141,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build-release.ps1 -Part cuda-pack
 ```
 
+Linux の配布物は `packaging/build-release-linux.sh` が作る。出力は `dist/meeting-notes-linux-x64/` と `dist/meeting-notes-v<版>-linux-x64.tar.gz`。CPU のエンジンの shared library、録音コマンド、プロンプト、モデル取得スクリプト、利用者向け README、ライセンス文を入れる。Linux 版のモデル取得は `download-models.sh` で、既定では速さ優先の `large-v3-turbo-q8_0`（約 0.9GB）を入れる。CPU だけでは文字起こしに実時間の数倍かかることを利用者向け README に明記する。
+
 出力は `dist/meeting-notes-windows-x64/`、`dist/meeting-notes-cuda-pack-windows-x64/` と、それぞれに対応する zip。CPU のエンジンは x64 の baseline と SSE/AVX などの variant 別 DLL に分かれ、起動時に使える一番速いものを選ぶ。本体は MSVC ランタイムを静的に結び付けるので、Visual C++ Redistributable は要らない。本体 zip には CUDA の DLL を入れない。CUDA パックには `ggml-cuda.dll`、`cudart`、`cublas`、`cublasLt` の DLL と NVIDIA のライセンス文を入れる。`cublas64_12.dll` は `cublasLt64_12.dll` を参照するので、CUDA 12 では `cublasLt` を省けない。`nvcuda.dll` は NVIDIA ドライバーの一部なので zip に入れない。CUDA パックを使う PC には NVIDIA の GPU ドライバーが必要で、CUDA Toolkit は要らない。ドライバーは CUDA 12.x に対応する 528.33 以降を対象にし、最新版を推奨する。CUDA を含む初回ビルドは 30 分以上かかることがある。2 回目以降は、変更がなければ数秒で済む。
 
 自分用と配布用は分ける。自分用は `app/target/` にビルドし、exe の隣の `meeting-notes.json` に自分の保存先や Claude 作業フォルダを書いてよい（このファイルがユーザーごとの設定より先に読まれる）。配布用は `packaging/build-release.ps1` が `app/target-dist-unified/` にビルドし、`dist/` に本体・recorder・プロンプト・モデル取得スクリプト・必要なライセンス文を入れる。CUDA の部品は CUDA パックに入る。自分用の設定ファイルとモデルは入らない。自分用に CUDA を使う時は、配布用スクリプトではなく `cargo build --release --no-default-features --features cuda` を `app/` で実行する。
 
 ## リリースを登録する
 
-`packaging/publish-release.ps1` が、`dist/` の本体 zip と CUDA パック zip の確認、`SHA256SUMS.txt` の作成、タグ付け、GitHub Releases への登録をまとめて行う。`-DryRun` を付けると、実行するコマンドを表示するだけで、タグもリリースも作らない。`-DryRun` を外すと、その場で公開される。
+`packaging/publish-release.ps1` が、`dist/` の Windows 本体 zip・CUDA パック zip・Linux tar.gz の確認、`SHA256SUMS.txt` の作成、タグ付け、GitHub Releases への登録をまとめて行う。`-NotesFile <ファイル>` を付けるとリリース文をそのファイルから読む。`-DryRun` を付けると、実行するコマンドを表示するだけで、タグもリリースも作らない。`-DryRun` を外すと、その場で公開される。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging\publish-release.ps1 -Version 0.1.0 -DryRun
@@ -249,7 +254,7 @@ app\target\release\meeting-notes.exe minutes --dir <会議フォルダ>   # 議�
 - 窓を閉じる／停止すると recorder を止め、残りを文字起こししてから自動で閉じる（閉じる操作では議事録の清書は作らない）。その途中でもう一度閉じると「残りの文字起こしを待たずに終了しますか？」と聞き、「すぐ終了」でその場で終わる（WAV は残る。recorder は標準入力が閉じて自分で終わる）。文字起こしが止まった時（モデルを読めない・10 回続けて失敗）は録音を続け、警告に出す。1 発話だけの失敗は飛ばして続ける。片方の WAV が 30 秒たってもできない時は警告を出し、できしだい文字起こしする。「開始」で `<保存先>/<YYYY-MM-DD_HHMMSS>/` を作り、そこへ録る。完了後にもう一度「開始」すると新しい会議になる。
 - 待機中は再描画しない。録音中はイベントと 1 秒ごと（議事録の更新中・「コピーしました」の表示中も同じ）だけ。
 
-保存先の既定は `Documents\meeting-notes`（ユーザーのホームが分からない時は exe の隣の `meetings`）。変える方法は `--meetings-dir` か設定ファイル。
+保存先の既定は `Documents/meeting-notes`（ユーザーのホームが分からない時は exe の隣の `meetings`）。変える方法は `--meetings-dir` か設定ファイル。
 設定ファイルは `MN_CONFIG`、exe の隣の `meeting-notes.json`、ユーザーごとの `%LOCALAPPDATA%\meeting-notes\meeting-notes.json`、今のフォルダの `meeting-notes.json` の順に探す。全項目が省略可:
 
 ```json
