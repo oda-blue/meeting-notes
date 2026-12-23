@@ -69,11 +69,9 @@ cp -r "$ROOT/app/prompts" "$STAGE/prompts"
 cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
 cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$STAGE/THIRD-PARTY-NOTICES.txt"
 # Linux 版には Windows 専用の部品（NAudio・dotnet）の表記は要らない
-cp "$ROOT"/packaging/licenses/whisper.cpp-LICENSE.txt "$STAGE/licenses/" 2>/dev/null || true
-# libspeech.so は speech.cpp（MIT）からのビルド。ライセンスはビルド元から取れる時だけ入れる
-for lic in "$HOME/speech.cpp/LICENSE" "$HOME/speech.cpp/LICENSE.md"; do
-    [ -f "$lic" ] && cp "$lic" "$STAGE/licenses/speech.cpp-LICENSE.txt" && break
-done
+cp "$ROOT"/packaging/licenses/whisper.cpp-LICENSE.txt "$STAGE/licenses/"
+# libspeech.so は speech.cpp（MIT）からのビルド。表記はリポジトリに置いた同じ文を必ず入れる
+cp "$ROOT"/packaging/licenses/speech.cpp-LICENSE.txt "$STAGE/licenses/"
 
 COMMIT=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)
 if [ -n "$COMMIT" ] && [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then

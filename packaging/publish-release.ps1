@@ -68,9 +68,9 @@ foreach ($zipKind in $ZipKinds) {
     $kind = $zipKind.Kind
     $found = @(Get-ChildItem -Path $DistDir -Filter $zipKind.Pattern -File -ErrorAction SilentlyContinue)
     if ($found.Count -eq 0) {
-        Stop-OrWarn "dist に $kind の zip がありません。packaging\build-release.ps1 で作ってください。"
+        Stop-OrWarn "dist に $kind の配布物がありません。対応するビルドスクリプトで作ってください。"
     } elseif ($found.Count -gt 1) {
-        Stop-OrWarn "dist に $kind の zip が複数あります。公開する 1 つだけを残してください: $($found.Name -join ', ')"
+        Stop-OrWarn "dist に $kind の配布物が複数あります。公開する 1 つだけを残してください: $($found.Name -join ', ')"
     } else {
         $assetVersion = $null
         if ($found[0].Name -match '^meeting-notes-v(.+?)-windows-x64(?:-cuda-pack)?\.zip$') {
