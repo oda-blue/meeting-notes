@@ -26,17 +26,42 @@ fi
 [ -f "$LIBSPEECH" ] || { echo "libspeech.so.4 not found: $LIBSPEECH" >&2; exit 1; }
 
 export PATH="$HOME/.cargo/bin:$PATH"
+
+# Ubuntu 24.04 has glibc 2.39. Building on a newer Ubuntu can otherwise
+# silently produce a package that needs glibc 2.43 only for atan2f/sqrtf.
+# Link those two float calls through small compatibility wrappers, then check
+# the finished package below. The object is PIC so it can go into the shared
+# whisper/ggml libraries as well as into the executable.
+COMPAT_C="$ROOT/packaging/glibc-compat.c"
+COMPAT_O="$ROOT/app/target/glibc-compat.o"
+mkdir -p "$(dirname "$COMPAT_O")"
+cc -O2 -fPIC -c "$COMPAT_C" -o "$COMPAT_O"
+export CMAKE_SHARED_LINKER_FLAGS="$COMPAT_O -Wl,--wrap=sqrtf -Wl,--wrap=atan2f"
+# The per-CPU backends are CMake MODULE libraries (dlopen plugins), so they
+# use a separate linker flag variable. They are the ones that call sqrtf.
+export CMAKE_MODULE_LINKER_FLAGS="$COMPAT_O -Wl,--wrap=sqrtf -Wl,--wrap=atan2f"
+
 # backend-dl: the ggml cpu backend is built once per cpu family (x64/sse42/
 # sandybridge/.../sapphirerapids) and the best one is dlopen'ed at run time,
 # so the same package is fast on new machines and still runs on pre-AVX ones.
 # The exe finds libwhisper/libggml next to itself through the $ORIGIN rpath
 # (single quotes keep $ORIGIN literal for the linker).
 # --disable-new-dtags makes it DT_RPATH: DT_RUNPATH would not apply to the
-# transitive libggml-base.so.0 dependency. (cargo rustc passes the flag only to
-# the final crate, so dependencies do not
-# need a rebuild; single quotes keep $ORIGIN literal for the linker)
+# transitive libggml-base.so.0 dependency. cargo rustc passes those flags only
+# to the final crate; the shared whisper/ggml libraries get their wrappers
+# through CMAKE_SHARED_LINKER_FLAGS above.
+# cargo/cmake do not notice a newly introduced linker environment variable in
+# an existing target directory. A distribution build must not silently reuse
+# whisper/ggml objects linked without the compatibility wrappers.
+echo "cleaning whisper-rs-sys build artifacts..."
+(cd "$ROOT/app" && cargo clean -p whisper-rs-sys --release)
+
 echo "building app (release, backend-dl)..."
-(cd "$ROOT/app" && cargo rustc --release --features backend-dl -- -C 'link-arg=-Wl,-rpath,$ORIGIN,--disable-new-dtags')
+(cd "$ROOT/app" && cargo rustc --release --features backend-dl -- \
+    -C 'link-arg=-Wl,-rpath,$ORIGIN,--disable-new-dtags' \
+    -C "link-arg=$COMPAT_O" \
+    -C 'link-arg=-Wl,--wrap=sqrtf' \
+    -C 'link-arg=-Wl,--wrap=atan2f')
 echo "building mn-recorder (release)..."
 (cd "$ROOT/recorder-rs" && cargo build --release)
 
@@ -68,21 +93,40 @@ cp "$ROOT/packaging/README.dist-linux.txt" "$STAGE/README.txt"
 cp -r "$ROOT/app/prompts" "$STAGE/prompts"
 cp "$ROOT/LICENSE" "$STAGE/LICENSE.txt"
 cp "$ROOT/THIRD-PARTY-NOTICES.txt" "$STAGE/THIRD-PARTY-NOTICES.txt"
-# Linux 版には Windows 専用の部品（NAudio・dotnet）の表記は要らない
+# The Linux package does not include the Windows-only NAudio/dotnet parts.
 cp "$ROOT"/packaging/licenses/whisper.cpp-LICENSE.txt "$STAGE/licenses/"
-# libspeech.so は speech.cpp（MIT）からのビルド。表記はリポジトリに置いた同じ文を必ず入れる
+# libspeech.so is built from speech.cpp (MIT). Always include the license text.
 cp "$ROOT"/packaging/licenses/speech.cpp-LICENSE.txt "$STAGE/licenses/"
 
 COMMIT=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)
 if [ -n "$COMMIT" ] && [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then
     COMMIT="$COMMIT-dirty"
 fi
-cat > "$STAGE/BUILD-INFO.txt" <<EOF
+cat > "$STAGE/BUILD-INFO.txt" <<EOF_BUILDINFO
 version=$VERSION
 backend=linux-x64-cpu
 commit=${COMMIT:-unknown}
 built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-EOF
+EOF_BUILDINFO
+
+# Ubuntu 24.04 compatibility check. objdump prints versioned undefined
+# symbols; GLIBC_2.39 is the newest version a package for Ubuntu 24.04 may use.
+echo "== glibc requirements =="
+glibc_bad=0
+for f in "$STAGE/meeting-notes" "$STAGE/recorder/bin/mn-recorder" \
+    "$STAGE"/libwhisper.so.* "$STAGE"/libggml.so.* "$STAGE"/libggml-base.so.* \
+    "$STAGE"/libggml-cpu-*.so "$STAGE/models/diarize/libspeech.so.4"; do
+    [ -f "$f" ] || continue
+    max=$(objdump -T "$f" 2>/dev/null | sed -n 's/.*(GLIBC_\([0-9][0-9.]*\)).*/\1/p' | sort -Vu | tail -1)
+    [ -n "$max" ] || continue
+    newest=$(printf '%s\n' "2.39" "$max" | sort -V | tail -1)
+    echo "$(basename "$f"): GLIBC_$max"
+    if [ "$newest" != "2.39" ]; then
+        echo "error: $(basename "$f") needs GLIBC_$max, newer than Ubuntu 24.04's 2.39" >&2
+        glibc_bad=1
+    fi
+done
+[ "$glibc_bad" -eq 0 ] || exit 1
 
 # backend/dl checks: the binaries must not depend on anything unusual
 echo "== ldd meeting-notes =="
