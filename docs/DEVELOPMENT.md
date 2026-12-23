@@ -305,7 +305,7 @@ recorder は `--recorder` / `MN_RECORDER` で差し替えられる（検証用�
 | サービス | `openai_base_url` | `openai_model` の例 | 環境変数 `OPENAI_COMPAT_API_KEY` |
 | --- | --- | --- | --- |
 | OpenAI | `https://api.openai.com/v1`（既定） | `gpt-4o-mini` | OpenAI の API キー |
-| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` | Gemini の API キー |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.5-flash` | Gemini の API キー |
 | OpenRouter | `https://openrouter.ai/api/v1` | `anthropic/claude-sonnet-4.5` など | OpenRouter の API キー |
 | ローカルの互換サーバー | 例: `http://127.0.0.1:8080/v1` | サーバーのモデル名 | 認証が要らなければ任意の値 |
 

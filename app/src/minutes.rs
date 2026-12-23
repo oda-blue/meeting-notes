@@ -344,6 +344,7 @@ fn http_error_message(status: u16, body: &str, svc: &str, secret: &str) -> Strin
     let hint = match status {
         401 => "API キーが正しくないか、期限切れです。環境変数の設定を確かめてください",
         403 => "この API キーには権限がありません",
+        404 => "このモデルは使えないか、名前か base URL が違う可能性があります。一覧に出ていても使えないモデルがあるので、設定画面の一覧から別のモデルを選んでください",
         429 => "利用上限に達しました。少し待ってからもう一度試してください",
         500 | 502 | 503 | 529 => "サーバー側の不調かもしれません。少し待ってからもう一度試してください",
         _ => "もう一度試すか、モデル名や base URL を確かめてください",
@@ -625,7 +626,7 @@ fn call_openai(s: &Settings, prompt: &str, input: &str, timeout_secs: u64, cance
     if model.is_empty() {
         bail!(
             "OpenAI 互換 API のモデル名がありません。設定ファイルの openai_model にモデル名を書いてください\
-            （例: gpt-4o-mini、gemini-2.5-flash、anthropic/claude-sonnet-4.5）"
+            （例: gpt-4o-mini、gemini-3.5-flash、anthropic/claude-sonnet-4.5）"
         );
     }
     let base = s.openai_base_url.trim().trim_end_matches('/');
@@ -937,6 +938,12 @@ mod tests {
         assert!(m.contains("OpenAI 互換 API"), "{m}");
         let m = http_error_message(500, "", "Anthropic API", "sk-x");
         assert!(m.contains("HTTP 500"), "{m}");
+        // 404 (a listed-but-retired model, or a wrong name/base URL) points at picking another model from the list
+        let m = http_error_message(404, r#"{"error":{"message":"This model models/gemini-2.5-flash is no longer available to new users"}}"#, "OpenAI 互換 API", "sk-x");
+        assert!(m.contains("404"), "{m}");
+        assert!(m.contains("別のモデル"), "{m}");
+        assert!(m.contains("一覧"), "{m}");
+        assert!(m.contains("no longer available"), "{m}");
         // a hostile detail that echoes the key back is scrubbed, even inside a longer string
         let m = http_error_message(400, r#"{"error":{"message":"bad request near sk-test-SECRET again sk-test-SECRET"}}"#, "OpenAI 互換 API", "sk-test-SECRET");
         assert!(!m.contains("sk-test-SECRET"), "{m}");

@@ -36,7 +36,7 @@ const LAG_WARN_SECS: f64 = 20.0;
 /// OpenAI-compatible endpoint presets (label, base URL, example model for the field hint).
 const OPENAI_PRESETS: [(&str, &str, &str); 3] = [
     ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-    ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash"),
     ("OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5"),
 ];
 
